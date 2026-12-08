@@ -1,0 +1,751 @@
+/* Stowage Capture — photo → location → confirm → save into signalk-stowage-mgmt.
+ * Plain browser JS, no build step. All API calls are same-origin and ride the
+ * Signal K session cookie, like stowage-mgmt's and the maintenance tracker's
+ * own webapps. */
+(function () {
+  'use strict'
+
+  var CAPTURE = '/plugins/signalk-stowage-capture'
+  var STOWAGE = '/plugins/signalk-stowage-mgmt'
+  var TRACKER = '/plugins/signalk-advanced-maintenance-tracker/api'
+  var AI_EDGE = 1568 // px, long edge sent to Claude and stored as attachment
+  var THUMB = 400 // px, square thumbnail
+  var MAX_PHOTOS = 4
+
+  var $app = document.getElementById('app')
+  var S = freshState()
+
+  function freshState (keep) {
+    keep = keep || {}
+    return {
+      step: 'loading',
+      status: keep.status || null,
+      locations: keep.locations || [],
+      categories: keep.categories || [],
+      items: keep.items || [],
+      tasks: keep.tasks === undefined ? null : keep.tasks,
+      photos: [],
+      hint: '',
+      ai: { state: 'idle', result: null, error: null },
+      locId: keep.locId || null,
+      locQuery: '',
+      newLoc: null,
+      form: null,
+      log: [],
+      saved: null,
+      busy: false
+    }
+  }
+
+  // ---------- utilities ----------
+  function esc (s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    })
+  }
+  function toast (msg) {
+    var t = document.getElementById('toast')
+    t.textContent = msg; t.hidden = false
+    clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true }, 3500)
+  }
+  function lsGet (k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d } catch (e) { return d } }
+  function lsSet (k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) {} }
+  function today () { var d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) }
+  function pad (n) { return n < 10 ? '0' + n : '' + n }
+  function intOrNull (v) { var n = parseInt(v, 10); return isNaN(n) ? null : n }
+  function numOrNull (v) { if (v === '' || v == null) return null; var n = Number(v); return isNaN(n) ? null : n }
+
+  function HttpError (status, msg) { this.status = status; this.message = msg }
+  HttpError.prototype = Object.create(Error.prototype)
+
+  function api (method, url, body, opts) {
+    opts = opts || {}
+    var init = { method: method, credentials: 'same-origin', headers: opts.headers || {} }
+    if (body !== undefined) {
+      if (opts.raw) { init.body = body } else {
+        init.headers['Content-Type'] = opts.contentType || 'application/json'
+        init.body = JSON.stringify(body)
+      }
+    }
+    return fetch(url, init).then(function (res) {
+      return res.text().then(function (text) {
+        var data = null
+        try { data = text ? JSON.parse(text) : null } catch (e) { data = text }
+        if (!res.ok) {
+          var m = data && data.error ? (data.error.message || data.error) : (typeof data === 'string' ? data : '')
+          throw new HttpError(res.status, (m || ('HTTP ' + res.status)).toString().slice(0, 300))
+        }
+        return data
+      })
+    })
+  }
+  function isAuth (e) { return e && (e.status === 401 || e.status === 403) }
+
+  // ---------- data ----------
+  function locPath (id) {
+    var byId = S._locById || {}
+    var parts = []; var guard = 0
+    var l = byId[id]
+    while (l && guard++ < 20) { parts.unshift(l.name); l = byId[l.parent_id] }
+    return parts.join(' › ')
+  }
+  function indexLocations () {
+    S._locById = {}
+    S.locations.forEach(function (l) { S._locById[l.id] = l })
+    S.locations.forEach(function (l) { l._path = locPath(l.id) })
+    S.locations.sort(function (a, b) { return a._path.localeCompare(b._path) })
+  }
+  function itemLocText (it) {
+    if (it.placements && it.placements.length) {
+      return it.placements.map(function (p) { return locPath(p.location_id) + ' (' + p.quantity + ')' }).join('; ')
+    }
+    return it.location_id ? locPath(it.location_id) : ''
+  }
+  function catByName (name) {
+    var n = String(name).toLowerCase()
+    for (var i = 0; i < S.categories.length; i++) if (S.categories[i].name.toLowerCase() === n) return S.categories[i]
+    return null
+  }
+
+  function loadTasks () {
+    var all = []
+    function page (n) {
+      return api('GET', TRACKER + '/tasks?pageSize=200&page=' + n).then(function (r) {
+        var data = (r && r.data) || []
+        all = all.concat(data)
+        if (r && r.total > all.length && data.length) return page(n + 1)
+        return all.filter(function (t) { return !t.is_archived })
+      })
+    }
+    return page(1).catch(function (e) { if (isAuth(e)) throw e; return null })
+  }
+
+  function loadAll () {
+    return Promise.all([
+      api('GET', CAPTURE + '/status').catch(function (e) { if (isAuth(e)) throw e; return { configured: false, consumableCategory: 'Consumable', missing: true } }),
+      api('GET', STOWAGE + '/locations'),
+      api('GET', STOWAGE + '/categories'),
+      api('GET', STOWAGE + '/items'),
+      loadTasks()
+    ]).then(function (r) {
+      S.status = r[0]; S.locations = r[1] || []; S.categories = r[2] || []; S.items = r[3] || []; S.tasks = r[4]
+      indexLocations()
+    })
+  }
+
+  function start () {
+    loadAll().then(function () { S.step = 'capture'; render() }).catch(function (e) {
+      if (isAuth(e)) { S.step = 'login'; render(); return }
+      S.step = 'error'; S.fatal = e.message; render()
+    })
+  }
+
+  // ---------- images ----------
+  function loadImage (file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file)
+      var img = new Image()
+      img.onload = function () { resolve({ img: img, url: url }) }
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('Could not read that image')) }
+      img.src = url
+    })
+  }
+  function scaled (img, edge) {
+    var w = img.naturalWidth, h = img.naturalHeight
+    var k = Math.min(1, edge / Math.max(w, h))
+    var c = document.createElement('canvas')
+    c.width = Math.round(w * k); c.height = Math.round(h * k)
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+    return c.toDataURL('image/jpeg', 0.85)
+  }
+  function squareThumb (uri) {
+    return new Promise(function (resolve) {
+      var img = new Image()
+      img.onload = function () {
+        var s = Math.min(img.naturalWidth, img.naturalHeight)
+        var c = document.createElement('canvas'); c.width = c.height = THUMB
+        c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, THUMB, THUMB)
+        resolve(c.toDataURL('image/jpeg', 0.85))
+      }
+      img.src = uri
+    })
+  }
+  function dataUriToBlob (uri) {
+    var parts = uri.split(','); var mime = /data:([^;]+)/.exec(parts[0])[1]
+    var bin = atob(parts[1]); var arr = new Uint8Array(bin.length)
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i)
+    return new Blob([arr], { type: mime })
+  }
+  function addFiles (files) {
+    var list = Array.prototype.slice.call(files || [], 0, MAX_PHOTOS - S.photos.length)
+    if (!list.length) return
+    S.busy = true; render()
+    var chain = Promise.resolve()
+    list.forEach(function (f) {
+      chain = chain.then(function () {
+        return loadImage(f).then(function (r) {
+          S.photos.push({ uri: scaled(r.img, AI_EDGE) }); URL.revokeObjectURL(r.url)
+        })
+      })
+    })
+    chain.catch(function (e) { toast(e.message) }).then(function () { S.busy = false; render() })
+  }
+
+  // ---------- identify ----------
+  function identify () {
+    if (!S.status || !S.status.configured) { S.ai = { state: 'off' }; return }
+    S.ai = { state: 'pending' }
+    var payload = {
+      images: S.photos.map(function (p) { return p.uri }),
+      hint: S.hint,
+      categories: S.categories.map(function (c) { return c.name }),
+      locations: S.locations.map(function (l) { return { id: l.id, path: l._path } }),
+      items: S.items.map(function (i) { return { id: i.id, name: i.name, location: itemLocText(i) } }),
+      tasks: (S.tasks || []).map(function (t) {
+        return { slug: t.slug, name: t.name, equipment: t.equipment_name || '', consumables: (t.consumables || []).map(function (c) { return c.item_name }) }
+      })
+    }
+    // Vendor content type: keeps any upstream express.json() (small limit) off these multi-MB bodies.
+    api('POST', CAPTURE + '/identify', payload, { contentType: 'application/vnd.stowage-capture+json' }).then(function (r) {
+      S.ai = { state: 'done', result: r }
+      if (S.step === 'location' || S.step === 'review') {
+        if (S.step === 'review' && !S.form) initForm()
+        render()
+      }
+    }).catch(function (e) {
+      S.ai = { state: 'error', error: e.message }
+      if (S.step === 'review' && !S.form) initForm()
+      if (S.step === 'location' || S.step === 'review') render()
+    })
+  }
+
+  // ---------- form ----------
+  function initForm () {
+    var r = (S.ai && S.ai.result) || {}
+    var consName = (S.status && S.status.consumableCategory) || 'Consumable'
+    var tags = []
+    function addTag (name, on, suggested) {
+      var exists = !!catByName(name)
+      for (var i = 0; i < tags.length; i++) if (tags[i].name.toLowerCase() === name.toLowerCase()) { tags[i].on = tags[i].on || on; return }
+      tags.push({ name: exists ? catByName(name).name : name, on: on, isNew: !exists, suggested: !!suggested })
+    }
+    ;(r.existing_categories || []).forEach(function (n) { addTag(n, true, true) })
+    ;(r.new_categories || []).forEach(function (n) { addTag(n, false, true) })
+    if (r.is_consumable) addTag(consName, true, false)
+
+    var notes = []
+    if (r.manufacturer) notes.push('Manufacturer: ' + r.manufacturer)
+    if (r.part_number) notes.push('Part number: ' + r.part_number)
+    if (r.description) notes.push(r.description)
+
+    var taskById = {}
+    ;(S.tasks || []).forEach(function (t) { taskById[t.slug] = t })
+    var links = (r.maintenance_tasks || []).filter(function (t) { return taskById[t.slug] }).map(function (t) {
+      return { slug: t.slug, name: taskById[t.slug].name, on: true, qty: t.qty_per_service || 1, reason: t.reason || '' }
+    })
+
+    var dup = r.duplicate_item_id ? S.items.filter(function (i) { return i.id === r.duplicate_item_id })[0] : null
+    // Backstop: same part number already in an item's name or notes.
+    if (!dup && r.part_number && String(r.part_number).replace(/\W/g, '').length >= 5) {
+      var pn = String(r.part_number).replace(/\W/g, '').toLowerCase()
+      dup = S.items.filter(function (i) {
+        return ((i.name || '') + ' ' + (i.notes || '')).replace(/\W/g, '').toLowerCase().indexOf(pn) >= 0
+      })[0] || null
+    }
+
+    S.form = {
+      mode: dup ? 'merge' : 'new',
+      dupId: dup ? dup.id : null,
+      name: r.name || '',
+      qty: r.quantity || 1,
+      notes: notes.join('\n'),
+      consumable: !!r.is_consumable,
+      target: r.suggested_restock_target != null ? r.suggested_restock_target : '',
+      expires: r.expires_at || '',
+      acquired: '',
+      price: '',
+      tags: tags,
+      tagQuery: '',
+      links: links,
+      attach: true
+    }
+  }
+
+  // ---------- rendering ----------
+  var STEPS = ['capture', 'location', 'review', 'done']
+  function renderSteps () {
+    var i = STEPS.indexOf(S.step === 'saving' ? 'review' : S.step)
+    document.getElementById('steps').innerHTML = i < 0 ? '' : STEPS.map(function (s, k) { return '<span class="' + (k <= i ? 'on' : '') + '"></span>' }).join('')
+  }
+
+  function render () {
+    renderSteps()
+    var v = VIEWS[S.step] || VIEWS.loading
+    $app.innerHTML = v()
+    window.scrollTo(0, S._keepScroll ? window.scrollY : 0)
+    S._keepScroll = false
+  }
+  // Re-render without jumping to top (for in-page toggles).
+  function rerender () { var y = window.scrollY; S._keepScroll = true; render(); window.scrollTo(0, y) }
+
+  function footer (left, right) {
+    return '<div class="footer"><div class="inner">' + (left || '') + (right || '') + '</div></div>'
+  }
+
+  var VIEWS = {
+    loading: function () { return '<p class="muted center pad"><span class="spinner"></span> Loading inventory…</p>' },
+
+    error: function () {
+      return '<div class="card"><h2>Can’t reach Stowage Management</h2><p>' + esc(S.fatal) +
+        '</p><p class="muted small">Check that signalk-stowage-mgmt is installed and enabled on this server.</p>' +
+        '<button class="primary" data-act="retry">Try again</button></div>'
+    },
+
+    login: function () {
+      return '<div class="card"><h2>Sign in to Signal K</h2>' +
+        '<label class="f">Username</label><input id="lu" autocomplete="username" autocapitalize="off">' +
+        '<label class="f">Password</label><input id="lp" type="password" autocomplete="current-password">' +
+        '<p id="lerr" class="bad small"></p>' +
+        '<button class="primary big" data-act="login">Sign in</button></div>'
+    },
+
+    capture: function () {
+      var h = '<h2>Photograph the item</h2>'
+      if (S.status && S.status.missing) h += '<div class="banner warn">The capture plugin isn’t enabled — you can still add items, but without automatic identification.</div>'
+      else if (S.status && !S.status.configured) h += '<div class="banner warn">No Anthropic API key set in the plugin settings, so you’ll fill in the details yourself.</div>'
+
+      if (!S.photos.length) {
+        h += '<label class="cam" for="cam"><div class="ico">📷</div><div><b>Take a photo</b></div>' +
+          '<div class="small muted">Get the label or part number in frame if there is one</div></label>' +
+          '<p class="center"><label class="btn" for="lib">Choose from library</label></p>'
+      } else {
+        h += '<div class="photos">' + S.photos.map(function (p, i) {
+          return '<div class="ph"><img src="' + p.uri + '" alt=""><button class="x" data-act="rmphoto" data-i="' + i + '" aria-label="Remove">×</button></div>'
+        }).join('') +
+          (S.photos.length < MAX_PHOTOS ? '<label class="add" for="cam"><b>+</b>Another angle</label>' : '') + '</div>' +
+          '<p class="small muted">First photo becomes the thumbnail. A close-up of the label helps.</p>'
+      }
+      if (S.busy) h += '<p class="muted"><span class="spinner"></span> Processing photo…</p>'
+      h += '<label class="f" for="hint">Anything to add? (optional)</label>' +
+        '<input id="hint" data-bind="hint" value="' + esc(S.hint) + '" placeholder="e.g. box of 3, bought May 2026, expires 2028">'
+      h += '<input class="hidden-input" id="cam" type="file" accept="image/*" capture="environment" data-file>' +
+        '<input class="hidden-input" id="lib" type="file" accept="image/*" multiple data-file>'
+      h += footer('<button data-act="manual">Skip photo</button>',
+        '<button class="primary" data-act="tolocation" ' + (S.photos.length && !S.busy ? '' : 'disabled') + '>Next: location</button>')
+      return h
+    },
+
+    location: function () {
+      var r = S.ai.result
+      var h = '<h2>Where will it be stowed?</h2>' + aiStatusLine()
+      var sug = r && r.suggested_location_id
+      var chips = []
+      if (sug) chips.push({ id: sug, label: '✨ ' + locPath(sug), why: r.location_reason })
+      lsGet('stowcap.recent', []).forEach(function (id) {
+        if (S._locById[id] && id !== sug && chips.length < 5) chips.push({ id: id, label: '🕘 ' + locPath(id) })
+      })
+      if (chips.length) {
+        h += '<h3>Quick pick</h3><div class="chips">' + chips.map(function (c) {
+          return '<span class="chip ' + (S.locId === c.id ? '' : 'off') + '" data-act="pickloc" data-id="' + esc(c.id) + '">' + esc(c.label) + '</span>'
+        }).join('') + '</div>'
+        if (sug && r.location_reason) h += '<p class="small muted">✨ ' + esc(r.location_reason) + '</p>'
+      }
+      h += '<h3>All locations</h3><input id="lq" data-bind="locQuery" placeholder="Search locations" value="' + esc(S.locQuery) + '" autocomplete="off">'
+      h += '<div class="loclist" id="loclist" style="margin-top:8px">' + locListHtml() + '</div>'
+      h += newLocHtml()
+      if (!S.locId) h += '<div class="banner warn small" style="margin-top:12px">Pick a location above to continue.</div>'
+      h += footer('<button data-act="back" data-to="capture">Back</button>',
+        '<button class="primary" data-act="toreview" ' + (S.locId ? '' : 'disabled') + '>' + (S.locId ? 'Next: confirm' : 'Pick a location') + '</button>')
+      return h
+    },
+
+    review: function () {
+      if (!S.form) {
+        return '<h2>Identifying…</h2><div class="card center"><p><span class="spinner"></span> Claude is reading the photo.</p>' +
+          '<button class="link" data-act="skipai">Fill it in myself instead</button></div>' +
+          footer('<button data-act="back" data-to="location">Back</button>', '')
+      }
+      var f = S.form, r = S.ai.result || {}
+      var h = '<h2>Confirm details</h2>'
+      if (S.ai.state === 'error') h += '<div class="banner bad">Couldn’t identify automatically: ' + esc(S.ai.error) + '</div>'
+
+      h += '<div class="card hero">' + (S.photos[0] ? '<img src="' + S.photos[0].uri + '" alt="">' : '') +
+        '<div><div class="small muted">Stowing at</div><div><b>' + esc(locPath(S.locId)) + '</b></div>' +
+        '<button class="link small" data-act="back" data-to="location">Change location</button>' +
+        (r.confidence ? '<div><span class="badge ' + r.confidence + '">' + r.confidence + ' confidence</span></div>' : '') +
+        '</div></div>'
+      if (r.notes_for_user) h += '<div class="banner warn">⚠️ ' + esc(r.notes_for_user) + '</div>'
+
+      // Duplicate handling
+      var dup = f.dupId && S.items.filter(function (i) { return i.id === f.dupId })[0]
+      if (dup) {
+        h += '<div class="card"><b>Looks like you already have this</b><div class="small muted">' + esc(dup.name) + ' — ' + dup.actual_quantity + ' at ' + esc(itemLocText(dup) || 'no location') + '</div>' +
+          radio('mode', 'merge', f.mode === 'merge', 'Add to the existing item', 'Increase its quantity; tags, task links and photo are added to it') +
+          radio('mode', 'new', f.mode === 'new', 'Create a separate item', '') + mergeWarning(dup) + '</div>'
+      }
+
+      h += '<div class="card">'
+      if (f.mode === 'new') {
+        h += '<label class="f">Name</label><input data-bind="form.name" value="' + esc(f.name) + '">'
+      }
+      h += '<label class="f">' + (f.mode === 'merge' ? 'Quantity to add' : 'Quantity') + '</label>' +
+        '<div class="stepper"><button data-act="qty" data-d="-1">−</button><input id="qty" type="number" inputmode="numeric" min="1" data-bind="form.qty" value="' + esc(f.qty) + '"><button data-act="qty" data-d="1">+</button></div>'
+      if (f.mode === 'new') {
+        h += '<label class="f">Notes</label><textarea data-bind="form.notes">' + esc(f.notes) + '</textarea>'
+      }
+      h += '</div>'
+
+      // Consumable
+      h += '<div class="card"><div class="switch"><div><b>Consumable</b><div class="small muted">Used up in maintenance or daily use — track stock and expiry</div></div>' +
+        '<input type="checkbox" data-act="consumable" ' + (f.consumable ? 'checked' : '') + '></div>'
+      if (f.consumable && f.mode === 'new') {
+        h += '<div class="row"><div><label class="f">Restock target (keep aboard)</label><input type="number" inputmode="numeric" min="0" data-bind="form.target" value="' + esc(f.target) + '"></div>' +
+          '<div><label class="f">Expires</label><input type="date" data-bind="form.expires" value="' + esc(f.expires) + '"></div></div>'
+      }
+      if (f.mode === 'new') {
+        h += '<div class="row"><div><label class="f">Acquired</label><input type="date" data-bind="form.acquired" value="' + esc(f.acquired) + '"></div>' +
+          '<div><label class="f">Price paid</label><input type="number" inputmode="decimal" step="0.01" min="0" data-bind="form.price" value="' + esc(f.price) + '" placeholder="optional"></div></div>'
+      }
+      h += '</div>'
+
+      // Tags
+      h += '<h3>Tags</h3><div class="card"><div class="chips">' + f.tags.map(function (t, i) {
+        return '<span class="chip ' + (t.on ? '' : 'off') + (t.isNew ? ' new' : '') + '" data-act="tag" data-i="' + i + '">' +
+          (t.on ? '<span class="tick">✓</span>' : '') + esc(t.name) + (t.isNew ? ' <span class="small">(new)</span>' : '') + '</span>'
+      }).join('') + (f.tags.length ? '' : '<span class="muted small">No tags yet</span>') + '</div>' +
+        '<input id="tq" style="margin-top:10px" data-bind="form.tagQuery" placeholder="Add a tag…" value="' + esc(f.tagQuery) + '" autocomplete="off">' +
+        '<div id="tagdrop">' + tagDropHtml() + '</div>' +
+        '<p class="small muted">Dashed tags are new categories — they’re only created if ticked.</p></div>'
+
+      // Maintenance tasks
+      h += '<h3>Maintenance tasks that use it</h3><div class="card">'
+      if (S.tasks === null) {
+        h += '<p class="muted small">Maintenance tracker not reachable — skipping task links.</p>'
+      } else {
+        h += f.links.map(function (l, i) {
+          return '<div class="task"><input type="checkbox" data-act="link" data-i="' + i + '" ' + (l.on ? 'checked' : '') + '>' +
+            '<div class="nm">' + esc(l.name) + (l.reason ? '<div class="why">' + esc(l.reason) + '</div>' : '') + '</div>' +
+            '<input type="number" inputmode="decimal" min="0.1" step="any" data-bind="form.links.' + i + '.qty" value="' + esc(l.qty) + '" aria-label="Quantity per service"></div>'
+        }).join('')
+        if (!f.links.length) h += '<p class="muted small">None suggested.</p>'
+        var linked = {}; f.links.forEach(function (l) { linked[l.slug] = 1 })
+        var others = S.tasks.filter(function (t) { return !linked[t.slug] })
+        if (others.length) {
+          h += '<select data-act="addlink" style="margin-top:8px"><option value="">+ Link another task…</option>' +
+            others.map(function (t) { return '<option value="' + esc(t.slug) + '">' + esc(t.name + (t.equipment_name ? ' — ' + t.equipment_name : '')) + '</option>' }).join('') + '</select>'
+        }
+        h += '<p class="small muted">Number = quantity used per service.</p>'
+      }
+      h += '</div>'
+
+      h += '<div class="card"><label class="switch"><span>Keep full-size photo as an attachment</span><input type="checkbox" data-act="attach" ' + (f.attach ? 'checked' : '') + '></label></div>'
+
+      h += footer('<button data-act="back" data-to="location">Back</button>', '<button class="primary" data-act="save">Save to inventory</button>')
+      return h
+    },
+
+    saving: function () {
+      return '<h2>Saving…</h2><div class="card"><ul class="log">' + S.log.map(function (l) {
+        return '<li class="' + (l.ok === false ? 'bad' : l.ok ? 'ok' : '') + '">' + (l.ok === false ? '✗ ' : l.ok ? '✓ ' : '… ') + esc(l.text) + '</li>'
+      }).join('') + '</ul></div>' + (S.saveFailed
+        ? footer('<button data-act="back" data-to="review">Back to edit</button>', '<button class="primary" data-act="newitem">Start over</button>')
+        : '')
+    },
+
+    done: function () {
+      var s = S.saved
+      return '<h2>Added ✓</h2><div class="card hero">' + (s.thumb ? '<img src="' + s.thumb + '" alt="">' : '') +
+        '<div><b>' + esc(s.name) + '</b><div class="small muted">' + esc(s.summary) + '</div></div></div>' +
+        '<div class="card"><ul class="log">' + S.log.map(function (l) { return '<li class="' + (l.ok === false ? 'bad' : 'ok') + '">' + (l.ok === false ? '✗ ' : '✓ ') + esc(l.text) + '</li>' }).join('') + '</ul></div>' +
+        '<p class="center"><a href="/signalk-stowage-mgmt/" class="small">Open Stowage Management</a></p>' +
+        footer('', '<button class="primary big" data-act="newitem">📷 Capture next item</button>')
+    }
+  }
+
+  function aiStatusLine () {
+    var a = S.ai
+    if (a.state === 'pending') return '<p class="small muted"><span class="spinner"></span> Identifying the item in the background…</p>'
+    if (a.state === 'done' && a.result) return '<div class="banner info">Identified: <b>' + esc(a.result.name) + '</b></div>'
+    if (a.state === 'error') return '<div class="banner bad small">Identification failed: ' + esc(a.error) + ' — pick a location, then fill in the details on the next screen.</div>'
+    return ''
+  }
+
+  function radio (name, value, checked, label, sub) {
+    return '<label class="radio"><input type="radio" name="' + name + '" value="' + value + '" data-act="mode" ' + (checked ? 'checked' : '') + '>' +
+      '<span>' + esc(label) + (sub ? '<div class="small muted">' + esc(sub) + '</div>' : '') + '</span></label>'
+  }
+
+  function mergeWarning (dup) {
+    if (S.form.mode !== 'merge') return ''
+    if (dup.placements && dup.placements.length) {
+      var p = dup.placements.filter(function (p) { return p.location_id === S.locId })[0]
+      return p ? '<p class="small muted">Will be added to its stock at ' + esc(locPath(S.locId)) + '.</p>'
+        : '<div class="banner warn small">That item is split across locations and none of them is ' + esc(locPath(S.locId)) + '. Create a separate item, or add the location in Stowage Management first.</div>'
+    }
+    if (dup.location_id && dup.location_id !== S.locId) {
+      return '<div class="banner warn small">The existing item is stowed at ' + esc(locPath(dup.location_id)) + ', so the quantity will be added there — not at ' + esc(locPath(S.locId)) + '.</div>'
+    }
+    return ''
+  }
+
+  function locListHtml () {
+    var q = S.locQuery.trim().toLowerCase()
+    var list = S.locations.filter(function (l) { return !q || l._path.toLowerCase().indexOf(q) >= 0 })
+    if (!list.length) return '<div class="loc muted">No matching locations</div>'
+    return list.map(function (l) {
+      var depth = l._path.split(' › ').length - 1
+      return '<div class="loc ' + (S.locId === l.id ? 'sel' : '') + '" data-act="pickloc" data-id="' + esc(l.id) + '" style="padding-left:' + (12 + (q ? 0 : depth * 18)) + 'px">' +
+        '<span class="i">' + (l.type === 'container' ? '📦' : '🗄️') + '</span><div><div>' + esc(l.name) + '</div>' +
+        (depth && q ? '<div class="path">' + esc(l._path) + '</div>' : '') + '</div></div>'
+    }).join('')
+  }
+
+  function newLocHtml () {
+    if (!S.newLoc) return '<p><button class="link" data-act="newloc">+ New container or space</button></p>'
+    var n = S.newLoc
+    return '<div class="card" style="margin-top:12px"><b>New location</b>' +
+      '<label class="f">Name</label><input data-bind="newLoc.name" value="' + esc(n.name) + '" placeholder="e.g. Red filter bin">' +
+      '<label class="f">Inside</label><select data-bind="newLoc.parent">' +
+      '<option value="">— Nothing (new top-level storage space)</option>' +
+      S.locations.map(function (l) { return '<option value="' + esc(l.id) + '" ' + (n.parent === l.id ? 'selected' : '') + '>' + esc(l._path) + '</option>' }).join('') +
+      '</select><div class="row" style="margin-top:10px"><button data-act="cancelloc">Cancel</button><button class="primary" data-act="createloc">Create</button></div></div>'
+  }
+
+  function tagDropHtml () {
+    var f = S.form; var q = (f && f.tagQuery || '').trim()
+    if (!q) return ''
+    var have = {}; f.tags.forEach(function (t) { if (t.on) have[t.name.toLowerCase()] = 1 })
+    var ql = q.toLowerCase()
+    var hits = S.categories.filter(function (c) { return c.name.toLowerCase().indexOf(ql) >= 0 && !have[c.name.toLowerCase()] }).slice(0, 8)
+    var out = hits.map(function (c) { return '<div data-act="addtag" data-name="' + esc(c.name) + '">' + esc(c.name) + '</div>' })
+    if (!catByName(q) && !have[ql]) out.push('<div data-act="addtag" data-name="' + esc(q) + '">+ Create tag “' + esc(q) + '”</div>')
+    return out.length ? '<div class="dropdown">' + out.join('') + '</div>' : ''
+  }
+
+  // ---------- events ----------
+  function setPath (path, value) {
+    var parts = path.split('.'); var o = S
+    for (var i = 0; i < parts.length - 1; i++) o = o[parts[i]]
+    o[parts[parts.length - 1]] = value
+  }
+
+  $app.addEventListener('input', function (e) {
+    var b = e.target.getAttribute('data-bind')
+    if (!b) return
+    setPath(b, e.target.value)
+    if (b === 'locQuery') document.getElementById('loclist').innerHTML = locListHtml()
+    if (b === 'form.tagQuery') document.getElementById('tagdrop').innerHTML = tagDropHtml()
+  })
+
+  $app.addEventListener('change', function (e) {
+    var t = e.target
+    if (t.hasAttribute('data-file')) { addFiles(t.files); t.value = ''; return }
+    var act = t.getAttribute('data-act')
+    if (act === 'consumable') {
+      var f = S.form; f.consumable = t.checked
+      var cname = (S.status && S.status.consumableCategory) || 'Consumable'
+      var tag = f.tags.filter(function (x) { return x.name.toLowerCase() === cname.toLowerCase() })[0]
+      if (tag) tag.on = t.checked
+      else if (t.checked) f.tags.push({ name: catByName(cname) ? catByName(cname).name : cname, on: true, isNew: !catByName(cname) })
+      rerender()
+    } else if (act === 'link') {
+      S.form.links[+t.getAttribute('data-i')].on = t.checked
+    } else if (act === 'attach') {
+      S.form.attach = t.checked
+    } else if (act === 'mode') {
+      S.form.mode = t.value; rerender()
+    } else if (act === 'addlink' && t.value) {
+      var task = S.tasks.filter(function (x) { return x.slug === t.value })[0]
+      S.form.links.push({ slug: task.slug, name: task.name, on: true, qty: 1, reason: '' })
+      rerender()
+    }
+  })
+
+  $app.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-act]')
+    if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return
+    var act = el.getAttribute('data-act')
+    var fn = ACTIONS[act]
+    if (fn) { e.preventDefault(); fn(el) }
+  })
+
+  var ACTIONS = {
+    retry: function () { S.step = 'loading'; render(); start() },
+    login: function () {
+      var u = document.getElementById('lu').value, p = document.getElementById('lp').value
+      api('POST', '/signalk/v1/auth/login', { username: u, password: p, rememberMe: true })
+        .then(function () { S.step = 'loading'; render(); start() })
+        .catch(function (e) { document.getElementById('lerr').textContent = e.status === 401 ? 'Invalid username or password' : e.message })
+    },
+    rmphoto: function (el) { S.photos.splice(+el.getAttribute('data-i'), 1); render() },
+    manual: function () { S.photos = []; S.ai = { state: 'off' }; S.step = 'location'; render() },
+    tolocation: function () {
+      identify()
+      if (!S.locId) { var rec = lsGet('stowcap.recent', []); if (rec[0] && S._locById[rec[0]]) S.locId = rec[0] }
+      S.step = 'location'; render()
+    },
+    pickloc: function (el) { S.locId = el.getAttribute('data-id'); rerender() },
+    newloc: function () { S.newLoc = { name: '', parent: S.locId || '' }; rerender() },
+    cancelloc: function () { S.newLoc = null; rerender() },
+    createloc: function () {
+      var n = S.newLoc
+      if (!n.name.trim()) return toast('Give the location a name')
+      var body = n.parent ? { name: n.name.trim(), type: 'container', parent_id: n.parent } : { name: n.name.trim(), type: 'storage_space' }
+      api('POST', STOWAGE + '/locations', body).then(function (loc) {
+        S.locations.push(loc); indexLocations(); S.locId = loc.id; S.newLoc = null; toast('Created ' + loc.name); rerender()
+      }).catch(function (e) { toast('Couldn’t create location: ' + e.message) })
+    },
+    toreview: function () {
+      if (!S.locId) return
+      S.step = 'review'
+      if (!S.form && S.ai.state !== 'pending') initForm()
+      render()
+    },
+    skipai: function () { S.ai = { state: 'off' }; initForm(); render() },
+    back: function (el) { S.step = el.getAttribute('data-to'); render() },
+    qty: function (el) {
+      var f = S.form; f.qty = Math.max(1, (intOrNull(f.qty) || 1) + (+el.getAttribute('data-d')))
+      document.getElementById('qty').value = f.qty
+    },
+    tag: function (el) { var t = S.form.tags[+el.getAttribute('data-i')]; t.on = !t.on; rerender() },
+    addtag: function (el) {
+      var name = el.getAttribute('data-name'); var f = S.form
+      var ex = f.tags.filter(function (t) { return t.name.toLowerCase() === name.toLowerCase() })[0]
+      if (ex) ex.on = true
+      else f.tags.push({ name: catByName(name) ? catByName(name).name : name, on: true, isNew: !catByName(name) })
+      f.tagQuery = ''; rerender()
+    },
+    save: function () { save() },
+    newitem: function () {
+      var keep = { status: S.status, locations: S.locations, categories: S.categories, items: S.items, tasks: S.tasks, locId: S.locId }
+      var idx = S._locById
+      S = freshState(keep); S._locById = idx; S.step = 'capture'; render()
+    }
+  }
+
+  // ---------- save ----------
+  function step (text) { var l = { text: text, ok: null }; S.log.push(l); render(); return l }
+
+  function save () {
+    var f = S.form
+    var qty = intOrNull(f.qty)
+    if (!qty || qty < 1) return toast('Quantity must be at least 1')
+    if (f.mode === 'new' && !f.name.trim()) return toast('Give the item a name')
+    var dup = f.mode === 'merge' && S.items.filter(function (i) { return i.id === f.dupId })[0]
+    if (dup && dup.placements && dup.placements.length && !dup.placements.some(function (p) { return p.location_id === S.locId })) {
+      return toast('Split item has no stock at this location — create a separate item instead')
+    }
+
+    S.log = []; S.saveFailed = false; S.step = 'saving'; render()
+    var item = null; var thumb = null; var warnings = 0
+
+    var chain = ensureCategories(f.tags.filter(function (t) { return t.on }).map(function (t) { return t.name }))
+      .then(function (catIds) {
+        if (f.mode === 'new') {
+          var l = step('Creating item')
+          var body = {
+            name: f.name.trim(),
+            actual_quantity: qty,
+            notes: f.notes.trim() || null,
+            location_id: S.locId,
+            category_ids: catIds,
+            note: 'Added from photo (Stowage Capture)',
+            target_quantity: f.consumable ? intOrNull(f.target) : null,
+            expires_at: f.consumable && f.expires ? f.expires : null,
+            acquired_date: f.acquired || null,
+            price_paid: numOrNull(f.price)
+          }
+          return api('POST', STOWAGE + '/items', body).then(function (it) { item = it; l.ok = true })
+        }
+        // merge into existing
+        var l2 = step('Adding ' + qty + ' to ' + dup.name)
+        var p = dup.placements && dup.placements.filter(function (p) { return p.location_id === S.locId })[0]
+        var req = p
+          ? api('PATCH', STOWAGE + '/items/' + dup.id + '/placements/' + p.id, { quantity: p.quantity + qty, note: 'Added from photo (Stowage Capture)' })
+          : api('PATCH', STOWAGE + '/items/' + dup.id, { actual_quantity: dup.actual_quantity + qty, note: 'Added from photo (Stowage Capture)' })
+        return req.then(function (it) {
+          item = it; l2.ok = true
+          var have = {}; (it.categories || []).forEach(function (c) { have[c.id] = 1 })
+          var add = catIds.filter(function (id) { return !have[id] })
+          return add.reduce(function (pr, id) {
+            return pr.then(function () { return api('POST', STOWAGE + '/items/' + it.id + '/categories', { category_id: id }).then(function (x) { item = x }) })
+          }, Promise.resolve()).then(function () { if (add.length) step('Added ' + add.length + ' tag(s)').ok = true })
+        })
+      })
+      .then(function () {
+        if (!S.photos.length || (f.mode === 'merge' && item.thumbnail)) return
+        var l = step('Setting thumbnail')
+        return squareThumb(S.photos[0].uri).then(function (t) {
+          thumb = t
+          return api('PATCH', STOWAGE + '/items/' + item.id + '/thumbnail', { thumbnail: t })
+        }).then(function () { l.ok = true }, function (e) { l.ok = false; l.text += ': ' + e.message; warnings++ })
+      })
+      .then(function () {
+        if (!f.attach || !S.photos.length) return
+        return S.photos.reduce(function (pr, ph, i) {
+          return pr.then(function () {
+            var l = step('Attaching photo ' + (i + 1))
+            var name = 'capture-' + today() + '-' + (i + 1) + '.jpg'
+            return api('POST', STOWAGE + '/items/' + item.id + '/attachments', dataUriToBlob(ph.uri), {
+              raw: true, headers: { 'Content-Type': 'image/jpeg', 'X-Filename': encodeURIComponent(name) }
+            }).then(function () { l.ok = true }, function (e) { l.ok = false; l.text += ': ' + e.message; warnings++ })
+          })
+        }, Promise.resolve())
+      })
+      .then(function () {
+        var links = f.links.filter(function (l) { return l.on })
+        return links.reduce(function (pr, link) {
+          return pr.then(function () {
+            var l = step('Linking to “' + link.name + '”')
+            var qps = numOrNull(link.qty) || 1
+            return api('GET', TRACKER + '/tasks/' + encodeURIComponent(link.slug)).then(function (task) {
+              var list = (task.consumables || []).filter(function (c) { return c.item_id !== item.id })
+              list.push({ item_id: item.id, item_name: item.name, qty_per_service: qps })
+              return api('PUT', TRACKER + '/tasks/' + encodeURIComponent(link.slug), { consumables: list })
+            }).then(function () { l.ok = true }, function (e) { l.ok = false; l.text += ': ' + e.message; warnings++ })
+          })
+        }, Promise.resolve())
+      })
+
+    chain.then(function () {
+      var rec = lsGet('stowcap.recent', []).filter(function (id) { return id !== S.locId })
+      rec.unshift(S.locId); lsSet('stowcap.recent', rec.slice(0, 6))
+      // refresh the local item list so the next capture's duplicate check sees this one
+      var i = S.items.findIndex(function (x) { return x.id === item.id })
+      if (i >= 0) S.items[i] = item; else S.items.push(item)
+      S.saved = {
+        name: item.name,
+        thumb: thumb || item.thumbnail,
+        summary: (f.mode === 'merge' ? 'Now ' : '') + item.actual_quantity + ' at ' + (itemLocText(item) || locPath(S.locId)) +
+          (warnings ? ' — ' + warnings + ' step(s) need attention' : '')
+      }
+      S.step = 'done'; render()
+    }).catch(function (e) {
+      var last = S.log[S.log.length - 1]
+      if (last && last.ok === null) { last.ok = false; last.text += ': ' + e.message } else step('Failed: ' + e.message).ok = false
+      S.saveFailed = true; render()
+    })
+  }
+
+  function ensureCategories (names) {
+    var ids = []
+    return names.reduce(function (pr, name) {
+      return pr.then(function () {
+        var c = catByName(name)
+        if (c) { ids.push(c.id); return }
+        var l = step('Creating tag “' + name + '”')
+        return api('POST', STOWAGE + '/categories', { name: name }).then(function (cat) {
+          S.categories.push(cat); ids.push(cat.id); l.ok = true
+        }, function (e) {
+          if (e.status !== 409) throw e
+          return api('GET', STOWAGE + '/categories').then(function (cats) {
+            S.categories = cats; var c2 = catByName(name); if (!c2) throw e
+            ids.push(c2.id); l.ok = true
+          })
+        })
+      })
+    }, Promise.resolve()).then(function () { return ids })
+  }
+
+  start()
+})()

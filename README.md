@@ -1,0 +1,70 @@
+# signalk-stowage-capture
+
+Photograph a spare part, consumable or supply on your phone, say where it's being stowed, confirm the details, and it lands in [signalk-stowage-mgmt](https://www.npmjs.com/package/signalk-stowage-mgmt). It can optionally be linked to the [signalk-advanced-maintenance-tracker](https://www.npmjs.com/package/signalk-advanced-maintenance-tracker) tasks that use it.
+
+## Flow
+
+1. **Photo.** Take 1–4 shots (the part plus a label close-up works best) and add an optional hint, e.g. "box of 3, expires 2028". Claude identifies the item in the background.
+2. **Location (required).** Search your stowage spaces and containers, or tap a quick pick. Quick picks are your recent locations plus ✨ Claude's suggestion, based on where similar items already live. You can create a new container or space from this screen.
+3. **Confirm.** Every field is editable:
+   - Name, quantity, and notes (manufacturer, part number, description).
+   - **Tags (stowage categories).** Matching existing tags come pre-selected. Up to two suggested new tags are shown dashed, and they are only created if you tick them.
+   - **Consumable.** Adds the *Consumable* tag, a restock target (`target_quantity`, which drives stowage-mgmt's low-stock alerts) and an expiry date.
+   - Acquired date and price paid. Both are optional.
+   - **Maintenance tasks that use it.** Each task gets a quantity per service, which feeds the tracker's stock badges and the stock reduction when a task is completed.
+   - **Duplicate check.** If you already have the same part, you can add the quantity to the existing item instead of creating a new one.
+4. **Save.** This creates the item and sets a square thumbnail. You can also store the full-size photo(s) as attachments. Then it links the maintenance tasks you ticked.
+
+Without an API key everything still works; you type the details yourself.
+
+## Install (on the Signal K server)
+
+```sh
+# after copying the tarball to /tmp on the server (scp keeps the source file's
+# permissions, so let root place it with the right owner):
+sudo install -d -o signalk -g signalk -m 755 /home/signalk/.signalk/local-plugins
+sudo install -o signalk -g signalk -m 644 /tmp/signalk-stowage-capture-0.1.1.tgz /home/signalk/.signalk/local-plugins/
+sudo su signalk -s /bin/bash -c 'cd ~/.signalk && npm install ./local-plugins/signalk-stowage-capture-0.1.1.tgz'
+sudo systemctl restart signalk
+```
+
+Keep the tarball in `local-plugins`: npm records its path, and later App Store installs fail if it's gone.
+
+Restart Signal K, then enable **Stowage Capture** under *Server → Plugin Config*. The app is at `http://<server>:3000/signalk-stowage-capture/`. On a phone, add it to your home screen.
+
+## Settings
+
+| Setting | Purpose |
+| --- | --- |
+| Anthropic API key | Used server-side only to identify photos. Masked in the admin UI. |
+| Claude model | Default `claude-sonnet-5-5`. `claude-haiku-5-5` is cheaper and faster. |
+| About the boat | Context so Claude knows which engine or system a part belongs to. |
+| Consumable tag name | Default `Consumable`. Created on first use. |
+
+### Where the API key lives
+
+The key is **never in this repository**. Signal K stores plugin settings in `~/.signalk/plugin-config-data/signalk-stowage-capture.json` on the server, outside the plugin's folder. Alternatively, leave the setting blank and set `ANTHROPIC_API_KEY` in the Signal K service's environment, e.g. a systemd drop-in with `Environment=ANTHROPIC_API_KEY=…`. The key is sent only from the server to `api.anthropic.com`; it never reaches the phone. `.gitignore` excludes `.env*` and `plugin-config-data/` as a backstop.
+
+## What gets sent to Claude
+
+For each identification, the plugin sends:
+- the photos, downscaled to 1568 px on the long edge
+- your hint
+- your category names
+- location paths
+- item names with their locations, for duplicate and location suggestions
+- active maintenance task names with their linked parts
+
+Anything the model references that doesn't exist (a tag, task, location or item) is dropped before the phone sees it. It is also told never to guess a part number.
+
+## How it talks to the other plugins
+
+The webapp calls stowage-mgmt (`/plugins/signalk-stowage-mgmt`) and the tracker (`/plugins/signalk-advanced-maintenance-tracker/api`) directly, same-origin, using your Signal K login. That's the same way their own webapps work, so this plugin holds no credentials for them. The identify request uses a vendor content type so Signal K's small upstream JSON body limit doesn't reject multi-MB photo payloads.
+
+## Not yet supported
+
+- Offline queueing
+- Barcode or QR scanning
+- Adding stock to a split item at a location where it has no placement. Create a separate item, or split it in Stowage Management first.
+
+MIT

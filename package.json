@@ -1,0 +1,24 @@
+{
+  "name": "signalk-stowage-capture",
+  "version": "0.1.1",
+  "description": "Snap a photo of a spare part or consumable, confirm where it's stowed and how it's tagged, and add it to signalk-stowage-mgmt — optionally linking it to signalk-advanced-maintenance-tracker tasks.",
+  "main": "plugin/index.js",
+  "keywords": [
+    "signalk-node-server-plugin",
+    "signalk-webapp",
+    "signalk-category-utility"
+  ],
+  "signalk": {
+    "displayName": "Stowage Capture"
+  },
+  "signalk-plugin-enabled-by-default": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "plugin",
+    "public",
+    "README.md"
+  ],
+  "license": "MIT"
+}
