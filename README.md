@@ -4,6 +4,8 @@ Photograph a spare part, consumable or supply on your phone, say where it's bein
 
 ## Flow
 
+Both Add item and Add equipment show photo guidance: first the whole item or unit, then a close-up of its label, part number or nameplate.
+
 1. **Photo.** Take 1–4 shots (the part plus a label close-up works best) and add an optional hint, e.g. "box of 3, expires 2028". Claude identifies the item in the background.
 2. **Location (required).** Search your stowage spaces and containers, or tap a quick pick. Quick picks are your recent locations plus ✨ Claude's suggestion, based on where similar items already live. You can create a new container or space from this screen.
 3. **Confirm.** Every field is editable:
@@ -22,11 +24,11 @@ Without an API key everything still works; you type the details yourself.
 When signalk-advanced-maintenance-tracker is reachable, the photo screen has an **Add item / Add equipment** switch. Add equipment reads the device's nameplate and creates an equipment record in the tracker:
 
 1. Photograph the whole unit, then a close-up of its nameplate (the screen shows both steps). The photos are used only to read the plate and are not kept.
-   Claude first transcribes the whole plate, then picks the fields from it. If the plate is only a small part of its photo, the app cuts it out of the full-size original and sends that close-up for a second read. If the serial number still isn't read, the confirm screen says so and offers a retake.
+   Claude first transcribes the whole plate, then picks the fields from it. The plate is then read again from a close-up: cut from the full-size original when it is a small part of its photo, or the photo itself when it already fills the frame. The confirm screen shows how long each read took. If the serial number still isn't read, the confirm screen says so and offers a retake.
 2. Confirm brand, model, serial number, dates, description and tags.
 3. If the equipment looks like an existing record, choose: **Add as new equipment**, **Add details to the existing record** (only the changes you tick; blank fields start ticked, changes start unticked, a new description is added after the old one), or **Put it in inventory as a spare** (opens Add item with the details filled in).
 
-New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. Nameplate reading uses its own model setting (default claude-opus-5-5; parts stay on claude-sonnet-5-5) and the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
+New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. The first look at the photos (what it is, duplicates, where the plate is) uses the parts model (default claude-sonnet-5-5) for speed; the serial number is then always read from a close-up by the nameplate model (default claude-opus-5-5). Both use the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
 
 Still to come in 0.2.0: finding the manuals, filing them in Google Drive, and drafting maintenance tasks for approval.
 

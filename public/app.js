@@ -227,6 +227,7 @@
     var payload = {
       images: S.photos.map(function (p) { return p.uri }),
       hint: S.hint,
+      roles: S.photos.map(function (p, i) { return ITEM_ROLES[i] }),
       categories: S.categories.map(function (c) { return c.name }),
       locations: S.locations.map(function (l) { return { id: l.id, path: l._path } }),
       items: S.items.map(function (i) { return { id: i.id, name: i.name, location: itemLocText(i) } }),
@@ -266,12 +267,14 @@
       var box = r.nameplate_box
       var photo = r.nameplate_photo && S.photos[r.nameplate_photo - 1]
       var area = box ? (box.right - box.left) * (box.bottom - box.top) : 1
-      // Second read only when the plate is a small part of its photo; a
-      // close-up that already fills the frame gains nothing from cropping.
-      if (!box || !photo || !photo.file || area >= 0.5) return r
+      // The serial number is always read by the close-up model when a plate
+      // was found. A small plate is cut from the full-size original; a photo
+      // that is mostly plate already is sent as it is.
+      if (!photo) return r
       S.ai = { state: 'pending', stage: 'closeup' }
       if (S.step === 'eqreview' && !S.eqForm) render()
-      return cropPlate(photo.file, box)
+      var img = box && photo.file && area < 0.5 ? cropPlate(photo.file, box) : Promise.resolve(photo.uri)
+      return img
         .then(function (img) { return api('POST', CAPTURE + '/read-plate', { image: img, hint: S.hint }, VND) })
         .then(function (close) { return mergePlate(r, close) }, function (e) { r.closeup = 'failed: ' + e.message; return r })
     }).then(function (r) {
@@ -460,19 +463,7 @@
       if (S.status && S.status.missing) h += '<div class="banner warn">The capture plugin isn’t enabled — you can still add items, but without automatic identification.</div>'
       else if (S.status && !S.status.configured) h += '<div class="banner warn">No Anthropic API key set in the plugin settings, so you’ll fill in the details yourself.</div>'
 
-      if (eq) {
-        h += eqPhotoSlots()
-      } else if (!S.photos.length) {
-        h += '<label class="cam" for="cam"><div class="ico">📷</div><div><b>Take a photo</b></div>' +
-          '<div class="small muted">' + (eq ? 'One of the device, then a close-up of its nameplate' : 'Get the label or part number in frame if there is one') + '</div></label>' +
-          '<p class="center"><label class="btn" for="lib">Choose from library</label></p>'
-      } else {
-        h += '<div class="photos">' + S.photos.map(function (p, i) {
-          return '<div class="ph"><img src="' + p.uri + '" alt=""><button class="x" data-act="rmphoto" data-i="' + i + '" aria-label="Remove">×</button></div>'
-        }).join('') +
-          (S.photos.length < MAX_PHOTOS ? '<label class="add" for="cam"><b>+</b>' + (eq ? 'Nameplate or another angle' : 'Another angle') + '</label>' : '') + '</div>' +
-          '<p class="small muted">' + (eq ? 'The photos are used to read the nameplate and are not kept.' : 'First photo becomes the thumbnail. A close-up of the label helps.') + '</p>'
-      }
+      h += eq ? photoSlots(EQ_GUIDE) : photoSlots(ITEM_GUIDE)
       if (S.busy) h += '<p class="muted"><span class="spinner"></span> Processing photo…</p>'
       h += '<label class="f" for="hint">Anything to add? (optional)</label>' +
         '<input id="hint" data-bind="hint" value="' + esc(S.hint) + '" placeholder="' +
@@ -510,7 +501,7 @@
           (r.serial_status !== 'not_on_plate' ? ' <button class="link" data-act="retakeplate">Retake the nameplate close-up</button>' : '') + '</div>'
       }
       if (r.plate_text) {
-        h += '<details class="card plate"><summary>What Claude read on the plate' + (r.closeup === 'used' ? ' (close-up)' : '') + '</summary><pre>' + esc(r.plate_text) + '</pre></details>'
+        h += '<details class="card plate"><summary>What Claude read on the plate' + (r.closeup === 'used' ? ' (close-up)' : '') + readTimes(r) + '</summary><pre>' + esc(r.plate_text) + '</pre></details>'
       }
 
       // What to do with it
@@ -712,23 +703,35 @@
   }
 
   var EQ_ROLES = ['The whole unit', 'Nameplate close-up', 'Another view', 'Another view']
+  var ITEM_ROLES = ['The item or its packaging', 'Label or part number close-up', 'Another view', 'Another view']
+  var EQ_GUIDE = {
+    roles: EQ_ROLES,
+    steps: ['<b>The whole unit</b>, so Claude can tell what it is and how it is fitted.',
+      '<b>A close-up of the nameplate</b>: fill the frame with the plate, hold steady, and tilt the phone or shade the plate to avoid glare.'],
+    afterOne: 'Add the nameplate close-up next: it is how the serial number gets read.',
+    note: 'The photos are used to read the nameplate and are not kept.'
+  }
+  var ITEM_GUIDE = {
+    roles: ITEM_ROLES,
+    steps: ['<b>The item or its packaging</b>, so Claude can tell what it is. This photo becomes the thumbnail.',
+      '<b>A close-up of the label or part number</b>, if it has one: fill the frame, hold steady, and avoid glare.'],
+    afterOne: 'If there is a label or part number, add a close-up of it next.',
+    note: 'Photos are kept as attachments unless you switch that off on the confirm screen.'
+  }
 
-  function eqPhotoSlots () {
-    var h = '<div class="card steps-help"><ol>' +
-      '<li><b>The whole unit</b>, so Claude can tell what it is and how it is fitted.</li>' +
-      '<li><b>A close-up of the nameplate</b>: fill the frame with the plate, hold steady, and tilt the phone or shade the plate to avoid glare.</li>' +
-      '</ol></div><div class="photos">'
+  function photoSlots (g) {
+    var h = '<div class="card steps-help"><ol>' + g.steps.map(function (t) { return '<li>' + t + '</li>' }).join('') + '</ol></div><div class="photos">'
     S.photos.forEach(function (p, i) {
       h += '<div class="ph"><img src="' + p.uri + '" alt=""><button class="x" data-act="rmphoto" data-i="' + i + '" aria-label="Remove">×</button>' +
-        '<div class="cap">' + (i + 1) + '. ' + esc(EQ_ROLES[i]) + '</div></div>'
+        '<div class="cap">' + (i + 1) + '. ' + esc(g.roles[i]) + '</div></div>'
     })
     if (S.photos.length < MAX_PHOTOS) {
       var n = S.photos.length
-      h += '<label class="add" for="cam"><b>📷</b>' + (n + 1) + '. ' + esc(EQ_ROLES[n]) + (n >= 2 ? ' (optional)' : '') + '</label>'
+      h += '<label class="add" for="cam"><b>📷</b>' + (n + 1) + '. ' + esc(g.roles[n]) + (n >= 1 && g === ITEM_GUIDE || n >= 2 ? ' (optional)' : '') + '</label>'
     }
     h += '</div>'
-    if (S.photos.length === 1) h += '<p class="small muted">Add the nameplate close-up next: it is how the serial number gets read.</p>'
-    h += '<p class="small muted">The photos are used to read the nameplate and are not kept. <label class="link" for="lib">Choose from library</label></p>'
+    if (S.photos.length === 1) h += '<p class="small muted">' + g.afterOne + '</p>'
+    h += '<p class="small muted">' + g.note + ' <label class="link" for="lib">Choose from library</label></p>'
     return h
   }
 
@@ -759,7 +762,13 @@
     if (close.serial_number || !r.serial_number) r.serial_status = close.serial_status
     if (close.notes_for_user) r.notes_for_user = [r.notes_for_user, close.notes_for_user].filter(Boolean).join(' ')
     r.closeup = 'used'
+    r.closeup_ms = close.elapsed_ms
     return r
+  }
+
+  function readTimes (r) {
+    var t = [r.elapsed_ms, r.closeup_ms].filter(function (x) { return x > 0 }).map(function (x) { return Math.round(x / 1000) + ' s' })
+    return t.length ? '<span class="small muted"> · read in ' + t.join(' + ') + '</span>' : ''
   }
 
   function eqRadio (value, checked, label, sub) {

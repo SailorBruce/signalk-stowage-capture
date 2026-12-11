@@ -50,9 +50,9 @@ module.exports = function (app) {
       },
       equipmentModel: {
         type: 'string',
-        title: 'Claude model for nameplates (Add equipment)',
+        title: 'Claude model for nameplate close-ups (Add equipment)',
         default: DEFAULT_EQUIPMENT_MODEL,
-        description: 'Reading serial numbers is where accuracy matters most, and equipment is added rarely, so this defaults to the most capable model.'
+        description: 'Reads the serial number from a close-up of the plate, where accuracy matters most. The first look at the photos (what it is, duplicates, where the plate is) uses the parts model above, which is faster.'
       },
       vesselContext: {
         type: 'string',
@@ -122,7 +122,8 @@ module.exports = function (app) {
           categories: arr(body.categories).slice(0, 300),
           tasks: arr(body.tasks).slice(0, 300),
           items: arr(body.items).slice(0, 1000),
-          locations: arr(body.locations).slice(0, 500)
+          locations: arr(body.locations).slice(0, 500),
+          roles: arr(body.roles).map(String).slice(0, MAX_IMAGES)
         })
         res.json(result)
       } catch (e) {
@@ -221,7 +222,7 @@ module.exports = function (app) {
     }
   }
 
-  async function identify ({ images, hint, categories, tasks, items, locations }) {
+  async function identify ({ images, hint, categories, tasks, items, locations, roles = [] }) {
     const content = []
     for (const uri of images) {
       const m = /^data:(image\/(?:jpeg|png|webp|gif));base64,(.+)$/s.exec(String(uri))
@@ -233,6 +234,7 @@ module.exports = function (app) {
       'You are cataloguing spare parts, consumables and supplies aboard a cruising boat.',
       `About the boat: ${options.vesselContext ?? DEFAULT_VESSEL}`,
       'Identify the item in the photo(s) and call record_item.',
+      roles.length ? 'The photos, in order: ' + roles.map((r, i) => `${i + 1}. ${r}`).join('; ') + '. Read part numbers from the close-up.' : '',
       hint ? `The owner adds: "${hint}"` : '',
       '',
       'Existing categories (tags):',
@@ -407,8 +409,12 @@ module.exports = function (app) {
     ].join('\n')
     content.push({ type: 'text', text: ctx })
 
-    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: 2500, model: equipmentModel() })
-    return sanitizeEquipment(r, { equipment, tags, items, photos: images.length })
+    const t0 = Date.now()
+    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: 2500, model: model() })
+    const out = sanitizeEquipment(r, { equipment, tags, items, photos: images.length })
+    out.elapsed_ms = Date.now() - t0
+    app.debug(`identify-equipment: ${model()} in ${out.elapsed_ms} ms`)
+    return out
   }
 
   async function readPlate ({ image, hint }) {
@@ -416,15 +422,18 @@ module.exports = function (app) {
     content.push({
       type: 'text',
       text: [
-        'This is a close-up of an equipment nameplate aboard a boat, cut from a larger photo.',
+        'This is a close-up of an equipment nameplate aboard a boat.',
         'Transcribe the plate in full (plate_text), then fill in the fields from it.',
         PLATE_GUIDE,
         hint ? `The owner adds: "${hint}"` : ''
       ].join('\n')
     })
+    const t0 = Date.now()
     const r = await claudeJson({ content, schema: PLATE_SCHEMA, maxTokens: 1500, model: equipmentModel() })
     const out = plateFields(r)
     out.notes_for_user = str(r.notes_for_user)
+    out.elapsed_ms = Date.now() - t0
+    app.debug(`read-plate: ${equipmentModel()} in ${out.elapsed_ms} ms`)
     return out
   }
 
