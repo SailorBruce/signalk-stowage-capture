@@ -19,7 +19,7 @@ Both Add item and Add equipment show photo guidance: first the whole item or uni
 
 Without an API key everything still works; you type the details yourself.
 
-## Add equipment (0.2.0, in progress)
+## Add equipment
 
 When signalk-advanced-maintenance-tracker is reachable, the photo screen has an **Add item / Add equipment** switch. Add equipment reads the device's nameplate and creates an equipment record in the tracker:
 
@@ -30,13 +30,13 @@ When signalk-advanced-maintenance-tracker is reachable, the photo screen has an 
 
 New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. The first look at the photos (what it is, duplicates, where the plate is) uses the parts model (default claude-sonnet-5-5) for speed; the serial number is then always read from a close-up by the nameplate model (default claude-opus-5-5). Both use the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
 
-### Finding manuals (beta.6)
+### Finding manuals
 
-With **Find manuals** on, saving the equipment starts a background search on the server: Claude (the "finding manuals" model, default claude-sonnet-5-5) uses Anthropic's web search tool to find the manufacturer's PDFs. The server downloads each candidate itself and keeps it only if it really is a PDF (login and product pages are skipped, with the reason shown), then files it in a Google Drive staging folder: one document loose, two or more in a folder named for the equipment ("Brand Model - Owner's manual.pdf"). When a card that started with one document gets another (from Look for more manuals or Add a PDF), the first one moves into the folder too. Drive keeps its link. From beta.14, cards filed earlier with loose documents are tidied the same way when the plugin starts; a file you have already moved out of the staging folder is left where it is. Results appear under **Review manuals**, where each document has **Manual looks right** or **Wrong file** (moves the server's copy to the Drive trash). You can also add a PDF yourself, for manuals behind a login. Once every document on a card is marked right or wrong, drafting starts (see below).
+With **Find manuals** on, saving the equipment starts a background search on the server: Claude (the "finding manuals" model, default claude-sonnet-5-5) uses Anthropic's web search tool to find the manufacturer's PDFs. The server downloads each candidate itself and keeps it only if it really is a PDF (login and product pages are skipped, with the reason shown), then files it in a Google Drive staging folder: one document loose, two or more in a folder named for the equipment ("Brand Model - Owner's manual.pdf"). When a card that started with one document gets another (from Look for more manuals or Add a PDF), the first one moves into the folder too. Drive keeps its link. Cards filed by earlier test versions with loose documents are tidied the same way when the plugin starts; a file you have already moved out of the staging folder is left where it is. Results appear under **Review manuals**, where each document has **Manual looks right** or **Wrong file** (moves the server's copy to the Drive trash). You can also add a PDF yourself, for manuals behind a login. Once every document on a card is marked right or wrong, drafting starts (see below).
 
-**Look for more manuals** (beta.13) searches again for the same equipment. Type what to look for, such as a manual the others refer to. The search is told which documents the card already has, so it skips them. When drafting finds that the manuals refer to a document that isn't on the card, the card names it and fills it in as the suggestion. New finds join the card; once they're checked, drafting runs again and doesn't offer tasks you already approved or rejected.
+**Look for more manuals** searches again for the same equipment. Type what to look for, such as a manual the others refer to. The search is told which documents the card already has, so it skips them. When drafting finds that the manuals refer to a document that isn't on the card, the card names it and fills it in as the suggestion. New finds join the card; once they're checked, drafting runs again and doesn't offer tasks you already approved or rejected.
 
-### Drafting maintenance tasks (beta.12)
+### Drafting maintenance tasks
 
 The server downloads each confirmed manual from Drive, uploads it to Anthropic's Files API once (the file ID is kept for redrafts), and asks Claude (the drafting model, default claude-opus-5-5) to list the recurring maintenance with citations turned on. Each draft shows its interval, the manual page and the sentence the interval came from, and any matching inventory parts. Drafts that look like an existing tracker task, or that have only an hours interval, are flagged; an hours-only draft needs a calendar interval (Edit) before it can be approved. The app sends the tracker's task list and the inventory with the request, because the server can't read them itself.
 
@@ -78,8 +78,8 @@ The sign-in code is adapted from [signalk-backup-server](https://github.com/dirk
 # after copying the tarball to /tmp on the server (scp keeps the source file's
 # permissions, so let root place it with the right owner):
 sudo install -d -o signalk -g signalk -m 755 /home/signalk/.signalk/local-plugins
-sudo install -o signalk -g signalk -m 644 /tmp/signalk-stowage-capture-0.1.1.tgz /home/signalk/.signalk/local-plugins/
-sudo su signalk -s /bin/bash -c 'cd ~/.signalk && npm install ./local-plugins/signalk-stowage-capture-0.1.1.tgz'
+sudo install -o signalk -g signalk -m 644 /tmp/signalk-stowage-capture-0.2.0.tgz /home/signalk/.signalk/local-plugins/
+sudo su signalk -s /bin/bash -c 'cd ~/.signalk && npm install ./local-plugins/signalk-stowage-capture-0.2.0.tgz'
 sudo systemctl restart signalk
 ```
 
@@ -92,7 +92,15 @@ Restart Signal K, then enable **Stowage Capture** under *Server → Plugin Confi
 | Setting | Purpose |
 | --- | --- |
 | Anthropic API key | Used server-side only to identify photos. Masked in the admin UI. |
-| Claude model | Default `claude-sonnet-5-5`. `claude-haiku-5-5` is cheaper and faster. |
+| Claude model for parts (Add item) | Default `claude-sonnet-5-5`. Also used for the first look at equipment photos. `claude-haiku-5-5` is cheaper and faster. |
+| Claude model for nameplate close-ups | Default `claude-opus-5-5`. Reads serial numbers and model codes. |
+| Claude model for drafting maintenance tasks | Default `claude-opus-5-5`. |
+| Claude model for finding manuals | Default `claude-sonnet-5-5`. |
+| Most documents per piece of equipment | Default 4. |
+| Most web searches per manual search | Default 5. Each search is billed by Anthropic. |
+| Google OAuth client ID and secret | Your own Desktop app client (see Connecting Google Drive). Blank uses rclone's shared client, which Google often rate-limits. |
+| rclone command | Default `rclone`. |
+| Google Drive staging folder | Default `advanced-maintenance-tracker-staging`, created by shank in the signed-in account's My Drive. |
 | About the boat | Context so Claude knows which engine or system a part belongs to. |
 | Consumable tag name | Default `Consumable`. Created on first use. |
 
@@ -109,6 +117,13 @@ For each identification, the plugin sends:
 - location paths
 - item names with their locations, for duplicate and location suggestions
 - active maintenance task names with their linked parts
+
+For Add equipment and manuals, it also sends:
+- nameplate close-ups cut from the photos
+- equipment names, brands and models in the tracker, for duplicate checks
+- the new equipment's brand, model and serial number, to search the web for manuals (Anthropic runs the searches)
+- the confirmed manual PDFs, uploaded to Anthropic's Files API once each, to draft tasks
+- existing task names and stowage item names, so drafts can flag similar tasks and link parts
 
 Anything the model references that doesn't exist (a tag, task, location or item) is dropped before the phone sees it. It is also told never to guess a part number.
 
