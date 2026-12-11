@@ -461,6 +461,10 @@
           '<span class="chip ' + (eq ? 'off' : '') + '" data-act="kind" data-k="item">📦 Add item</span>' +
           '<span class="chip ' + (eq ? '' : 'off') + '" data-act="kind" data-k="equipment">⚙️ Add equipment</span></div>'
       }
+      if (S.equipment && S.status && !S.status.missing && (S.status.review || eq)) {
+        h += '<p><button class="' + (S.status.review ? 'primary' : '') + ' small-btn" data-act="tomanuals">📋 Review manuals' +
+          (S.status.review ? ' (' + S.status.review + ')' : '') + '</button></p>'
+      }
       h += eq ? '<h2>Photograph the equipment</h2>' : '<h2>Photograph the item</h2>'
       if (S.status && S.status.missing) h += '<div class="banner warn">The capture plugin isn’t enabled — you can still add items, but without automatic identification.</div>'
       else if (S.status && !S.status.configured) h += '<div class="banner warn">No Anthropic API key set in the plugin settings, so you’ll fill in the details yourself.</div>'
@@ -553,12 +557,27 @@
         '<input id="etq" style="margin-top:10px" data-bind="eqForm.tagQuery" placeholder="Add a tag…" value="' + esc(f.tagQuery) + '" autocomplete="off">' +
         '<div id="eqtagdrop">' + eqTagDropHtml() + '</div></div>'
 
-      h += '<div class="card"><label class="switch"><span><b>Find manuals</b><div class="small muted">Not in this test build yet: manual search comes in the next one.</div></span>' +
-        '<input type="checkbox" data-act="findmanuals" ' + (f.findManuals ? 'checked' : '') + ' disabled></label></div>'
+      var drv = S.status && S.status.drive
+      h += '<div class="card"><label class="switch"><span><b>Find manuals</b><div class="small muted">' +
+        (drv ? 'Claude searches the web; PDFs are filed in the Drive staging folder for you to check under Review manuals.'
+          : 'Google Drive isn’t connected yet, so manuals can’t be filed. Connect it under Review manuals.') + '</div></span>' +
+        '<input type="checkbox" data-act="findmanuals" ' + (f.findManuals && drv ? 'checked' : '') + (drv ? '' : ' disabled') + '></label></div>'
 
       h += footer('<button data-act="back" data-to="capture">Back</button>',
         '<button class="primary" data-act="saveeq">' + (f.mode === 'update' ? 'Save changes' : 'Add to tracker') + '</button>')
       return h
+    },
+
+    manuals: function () {
+      var M = S.manuals
+      var h = '<h2>Review manuals</h2>'
+      if (!M) return h + '<p class="muted"><span class="spinner"></span> Loading…</p>' + footer('<button data-act="back" data-to="capture">Back</button>', '')
+      if (M.error) h += '<div class="banner bad">' + esc(M.error) + '</div>'
+      h += driveCard(M.drive)
+      if (!M.cards.length) h += '<p class="muted">Nothing to review. Manuals appear here after you add equipment with “Find manuals” on.</p>'
+      h += M.cards.map(manualCard).join('')
+      h += '<input class="hidden-input" id="pdfin" type="file" accept="application/pdf" data-pdf>'
+      return h + footer('<button data-act="back" data-to="capture">Back</button>', '<button data-act="tomanuals">Refresh</button>')
     },
 
     eqdone: function () {
@@ -566,6 +585,7 @@
       return '<h2>' + esc(s.title) + ' ✓</h2><div class="card"><b>' + esc(s.name) + '</b><div class="small muted">' + esc(s.summary) + '</div></div>' +
         '<div class="card"><ul class="log">' + S.log.map(function (l) { return '<li class="' + (l.ok === false ? 'bad' : 'ok') + '">' + (l.ok === false ? '✗ ' : '✓ ') + esc(l.text) + '</li>' }).join('') + '</ul></div>' +
         '<p class="center"><a href="/signalk-advanced-maintenance-tracker/#/equipment/' + encodeURIComponent(s.slug) + '" class="small">Open ' + esc(s.name) + ' in the Maintenance Tracker</a></p>' +
+        '<p class="center"><button data-act="tomanuals">📋 Review manuals</button></p>' +
         footer('', '<button class="primary big" data-act="newitem">📷 Add more</button>')
     },
 
@@ -775,6 +795,115 @@
     return t.length ? '<span class="small muted"> · read in ' + t.join(' + ') + '</span>' : ''
   }
 
+  // ---------- manuals review ----------
+  var STATE_TEXT = {
+    searching: 'Searching',
+    check: 'Check the manuals',
+    nothing: 'No manuals found',
+    error: 'Problem',
+    done: 'Done'
+  }
+
+  function driveCard (d) {
+    d = d || {}
+    var a = d.auth || {}
+    var h = '<div class="card"><b>Google Drive</b>'
+    if (!d.connected && S.driveFinishing) {
+      h += '<p class="small muted"><span class="spinner"></span> Finishing: saving the connection and creating the staging folder…</p>'
+    } else if (d.connected) {
+      h += '<div class="small muted">Connected' + (d.email ? ' as ' + esc(d.email) : '') + '. Manuals go to ' +
+        (d.folderLink ? '<a href="' + esc(d.folderLink) + '" target="_blank" rel="noopener">' + esc(d.folder) + '</a>' : esc(d.folder || 'the staging folder')) + '.</div>' +
+        '<details class="small"><summary>First time: share the folder</summary><p>Signed in to Drive as ' + esc(d.email || 'the automation account') +
+        ', share <b>' + esc(d.folder || '') + '</b> with your own account as Editor. Then you can move checked manuals into OB44-Toodle-oo/Manuals.</p>' +
+        '<button class="link" data-act="drivedisconnect">Disconnect Google Drive</button></details>'
+    } else if (a.state === 'waiting' && a.url) {
+      h += '<ol class="small"><li><a href="' + esc(a.url) + '" target="_blank" rel="noopener"><b>Open Google sign-in</b></a> and sign in as the automation account (notifications@).</li>' +
+        '<li>Click <b>Allow</b>. The browser then tries to open a 127.0.0.1 page, which won’t load. That’s expected.</li>' +
+        '<li>Copy the whole address from the address bar and paste it here:</li></ol>' +
+        '<textarea data-bind="drivePaste" placeholder="http://127.0.0.1:53682/?state=…&amp;code=…">' + esc(S.drivePaste || '') + '</textarea>' +
+        '<p><button class="primary" data-act="drivepaste">Finish connecting</button> <button class="link" data-act="drivecancel">Cancel</button></p>'
+    } else {
+      if (a.state === 'failed') h += '<div class="banner bad">' + esc(a.error || 'Sign-in failed') + '</div>'
+      if (S.driveBusy) h += '<p class="small muted"><span class="spinner"></span> ' + esc(S.driveBusy) + '</p>'
+      else {
+        h += '<div class="small muted">Not connected. Manuals are filed in Drive, so connect it once. This is done on your Mac, so nothing on the boat needs stopping.</div>' +
+          '<ol class="small"><li>On the Mac, in Terminal, run:<pre class="cmd">rclone authorize drive --drive-scope drive.file</pre></li>' +
+          '<li>The browser opens Google’s sign-in. Sign in as the automation account (notifications@) and click <b>Allow</b>.</li>' +
+          '<li>Terminal prints a block of text between <code>---&gt;</code> and <code>&lt;---End paste</code>. Copy it (or everything Terminal printed) and paste it here:</li></ol>' +
+          '<textarea data-bind="driveToken" placeholder="{&quot;access_token&quot;:…}">' + esc(S.driveToken || '') + '</textarea>' +
+          '<p><button class="primary" data-act="drivetoken">Connect</button></p>' +
+          '<p class="small"><button class="link" data-act="driveconnect">Sign in on shank instead</button> <span class="muted">(needs port 53682 free on shank)</span></p>'
+      }
+    }
+    return h + '</div>'
+  }
+
+  function manualCard (c) {
+    var e = c.equipment
+    var h = '<div class="card mcard"><div class="row"><b>' + esc(e.name) + '</b><span class="badge ' + (c.state === 'check' ? 'medium' : c.state === 'error' ? 'low' : c.state === 'done' ? 'high' : '') + '">' +
+      esc(STATE_TEXT[c.state] || c.state) + '</span></div>' +
+      '<div class="small muted">' + esc([e.brand, e.model].filter(Boolean).join(' ')) + (e.serial_number ? ', serial ' + esc(e.serial_number) : '') + '</div>'
+    if (c.state === 'searching') h += '<p class="small"><span class="spinner"></span> ' + esc(c.stage || 'Working') + '…</p>'
+    if (c.error) h += '<div class="banner bad">' + esc(c.error) + '</div>'
+    if (c.notes && c.state !== 'searching') h += '<p class="small muted">' + esc(c.notes) + '</p>'
+    h += c.docs.map(function (d) {
+      var tag = d.status === 'confirmed' ? '<span class="badge high">Looks right</span>' : d.status === 'rejected' ? '<span class="badge low">Wrong file, trashed</span>' : ''
+      return '<div class="doc"><div><b>' + esc(d.title) + '</b> ' + tag + '</div>' +
+        '<div class="small muted">' + esc(d.type) + (d.publisher ? ' · ' + esc(d.publisher) : '') + (d.manufacturer ? ' (manufacturer)' : '') +
+        (d.bytes ? ' · ' + Math.max(1, Math.round(d.bytes / 1048576)) + ' MB' : '') + '</div>' +
+        (d.fits ? '<div class="small muted">' + esc(d.fits) + '</div>' : '') +
+        '<div class="small">' + (d.link && d.status !== 'rejected' ? '<a href="' + esc(d.link) + '" target="_blank" rel="noopener">Open in Drive</a>' : '') +
+        (d.url ? ' · <a href="' + esc(d.url) + '" target="_blank" rel="noopener">Source</a>' : '') + '</div>' +
+        (d.status === 'staged' ? '<p class="btns"><button class="primary" data-act="docok" data-card="' + c.id + '" data-doc="' + d.id + '">Manual looks right</button> ' +
+          '<button data-act="docbad" data-card="' + c.id + '" data-doc="' + d.id + '">Wrong file</button></p>' : '') + '</div>'
+    }).join('')
+    if (c.rejected && c.rejected.length) {
+      h += '<details class="small"><summary>' + c.rejected.length + ' candidate' + (c.rejected.length > 1 ? 's' : '') + ' skipped</summary><ul>' +
+        c.rejected.map(function (r) { return '<li>' + esc(r.title || r.url) + ': ' + esc(r.reason) + (r.url ? ' (<a href="' + esc(r.url) + '" target="_blank" rel="noopener">link</a>)' : '') + '</li>' }).join('') + '</ul></details>'
+    }
+    if (c.state !== 'searching') {
+      h += '<div class="addpdf"><select id="pt-' + c.id + '">' + (S.manuals.types || []).map(function (t) { return '<option>' + esc(t) + '</option>' }).join('') + '</select> ' +
+        '<button data-act="addpdf" data-card="' + c.id + '">Add a PDF</button></div>' +
+        '<p class="small">' + (c.state === 'nothing' || c.state === 'error' ? '<button class="link" data-act="mretry" data-card="' + c.id + '">Search again</button> · ' : '') +
+        '<button class="link" data-act="mdismiss" data-card="' + c.id + '">Remove this card</button></p>'
+    }
+    return h + '</div>'
+  }
+
+  var manualsTimer = null
+  function loadManuals () {
+    return api('GET', CAPTURE + '/manuals').then(function (r) {
+      S.manuals = r
+      S.status.review = r.cards.filter(function (c) { return c.state !== 'done' }).length
+      S.status.drive = !!(r.drive && r.drive.connected)
+    }, function (e) { S.manuals = S.manuals || { cards: [], types: [] }; S.manuals.error = e.message })
+  }
+  // Refresh while a search is running or Drive sign-in is finishing; stop when
+  // the Review screen is left.
+  function pollManuals () {
+    clearTimeout(manualsTimer)
+    var M = S.manuals
+    var busy = M && (M.cards.some(function (c) { return c.state === 'searching' }) || S.driveFinishing)
+    if (S.step !== 'manuals' || !busy) return
+    manualsTimer = setTimeout(function () {
+      if (S.step !== 'manuals') return
+      loadManuals().then(function () {
+        if (S.driveFinishing && S.manuals.drive && S.manuals.drive.connected) { S.driveFinishing = false; toast('Google Drive connected') }
+        if (S.driveFinishing && S.manuals.drive && S.manuals.drive.auth.state === 'failed') S.driveFinishing = false
+        if (S.step === 'manuals' && !isTyping()) rerender()
+        pollManuals()
+      })
+    }, 4000)
+  }
+  function isTyping () { var a = document.activeElement; return a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') }
+  function cardAction (el, path, method) {
+    var id = el.getAttribute('data-card')
+    el.disabled = true
+    return api(method || 'POST', CAPTURE + '/manuals/' + encodeURIComponent(id) + path).then(function () {
+      return loadManuals()
+    }).catch(function (e) { toast(e.message) }).then(function () { rerender(); pollManuals() })
+  }
+
   function eqRadio (value, checked, label, sub) {
     return '<label class="radio"><input type="radio" name="eqmode" value="' + value + '" data-act="eqmode" ' + (checked ? 'checked' : '') + '>' +
       '<span>' + esc(label) + (sub ? '<div class="small muted">' + esc(sub) + '</div>' : '') + '</span></label>'
@@ -890,6 +1019,23 @@
   $app.addEventListener('change', function (e) {
     var t = e.target
     if (t.hasAttribute('data-file')) { addFiles(t.files); t.value = ''; return }
+    if (t.hasAttribute('data-pdf')) {
+      var f = t.files && t.files[0]; t.value = ''
+      if (!f || !S.pdfFor) return
+      if (f.size > 60 * 1024 * 1024) return toast('That PDF is over 60 MB; add it in Drive instead')
+      var target = S.pdfFor
+      toast('Uploading ' + f.name + '…')
+      var rd = new FileReader()
+      rd.onload = function () {
+        api('POST', CAPTURE + '/manuals/' + encodeURIComponent(target.card) + '/pdf',
+          { pdf: rd.result, type: target.type, title: f.name.replace(/\.pdf$/i, '') },
+          { contentType: 'application/vnd.stowage-capture+json' })
+          .then(function () { toast('Added to Drive'); return loadManuals() }, function (e) { toast(e.message) })
+          .then(rerender)
+      }
+      rd.readAsDataURL(f)
+      return
+    }
     var act = t.getAttribute('data-act')
     if (act === 'consumable') {
       var f = S.form; f.consumable = t.checked
@@ -909,6 +1055,8 @@
       S.eqForm.mode = t.value
       if (t.value === 'update') setDefaultTicks()
       rerender()
+    } else if (act === 'findmanuals') {
+      S.eqForm.findManuals = t.checked
     } else if (act === 'eqtick') {
       S.eqForm.ticks[t.getAttribute('data-k')] = t.checked
     } else if (act === 'pickmatch' && t.value) {
@@ -984,6 +1132,51 @@
     },
     toeq: function () { S.eqForm = null; identifyEquipment(); S.step = 'eqreview'; render() },
     eqmanual: function () { S.photos = []; S.ai = { state: 'off' }; initEqForm(); S.step = 'eqreview'; render() },
+    tomanuals: function () {
+      S.step = 'manuals'; if (!S.manuals) render()
+      loadManuals().then(function () { if (S.step === 'manuals') { render(); pollManuals() } })
+    },
+    driveconnect: function () {
+      S.driveBusy = 'Starting Google sign-in…'; S.drivePaste = ''; rerender()
+      api('POST', CAPTURE + '/drive/connect').catch(function (e) { toast(e.message) }).then(function () {
+        S.driveBusy = null; return loadManuals()
+      }).then(rerender)
+    },
+    drivetoken: function () {
+      var text = (S.driveToken || '').trim()
+      if (!text) return toast('Paste what rclone printed first')
+      S.driveBusy = 'Connecting and creating the staging folder…'; rerender()
+      api('POST', CAPTURE + '/drive/token', { text: text }).then(function () {
+        S.driveToken = ''; toast('Google Drive connected')
+      }, function (e) { toast(e.message) }).then(function () {
+        S.driveBusy = null; return loadManuals()
+      }).then(rerender)
+    },
+    drivepaste: function () {
+      var url = (S.drivePaste || '').trim()
+      if (!url) return toast('Paste the address first')
+      api('POST', CAPTURE + '/drive/callback', { url: url }).then(function () {
+        S.drivePaste = ''; S.driveFinishing = true; S.driveBusy = 'Finishing: creating the staging folder…'
+        if (S.manuals && S.manuals.drive) S.manuals.drive.auth = { state: 'finishing' }
+        rerender(); pollManuals()
+      }, function (e) { toast(e.message) })
+    },
+    drivecancel: function () { api('POST', CAPTURE + '/drive/cancel').then(loadManuals).then(rerender) },
+    drivedisconnect: function () {
+      if (!window.confirm('Disconnect Google Drive? Files already in Drive stay there.')) return
+      api('POST', CAPTURE + '/drive/disconnect').then(loadManuals).then(rerender)
+    },
+    docok: function (el) { cardAction(el, '/docs/' + encodeURIComponent(el.getAttribute('data-doc')) + '/confirm') },
+    docbad: function (el) { cardAction(el, '/docs/' + encodeURIComponent(el.getAttribute('data-doc')) + '/reject') },
+    mretry: function (el) { cardAction(el, '/retry') },
+    mdismiss: function (el) {
+      if (!window.confirm('Remove this card? Files already in Drive stay there.')) return
+      cardAction(el, '', 'DELETE')
+    },
+    addpdf: function (el) {
+      S.pdfFor = { card: el.getAttribute('data-card'), type: document.getElementById('pt-' + el.getAttribute('data-card')).value }
+      document.getElementById('pdfin').click()
+    },
     retakeplate: function () {
       // Keep the whole-unit photo; drop the rest and go back for a new close-up.
       S.photos = S.photos.slice(0, 1); S.ai = { state: 'idle', result: null, error: null }; S.eqForm = null
@@ -1159,7 +1352,12 @@
         slug: eq.slug,
         summary: [eq.brand, eq.model].filter(Boolean).join(' ') + (eq.serial_number ? ', serial ' + eq.serial_number : '')
       }
-      S.step = 'eqdone'; render()
+      if (!f.findManuals || !(S.status && S.status.drive)) { S.step = 'eqdone'; render(); return }
+      var m = step('Starting the manual search')
+      return api('POST', CAPTURE + '/manuals/search', { equipment: eq }).then(function () {
+        m.ok = true; m.text = 'Looking for manuals: results appear under Review manuals in a few minutes'
+        S.status.review = (S.status.review || 0) + 1
+      }, function (e) { m.ok = false; m.text = 'Manual search didn’t start: ' + e.message }).then(function () { S.step = 'eqdone'; render() })
     }).catch(function (e) {
       l.ok = false; l.text += ': ' + e.message
       S.saveFailed = true; render()

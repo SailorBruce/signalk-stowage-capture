@@ -30,7 +30,30 @@ When signalk-advanced-maintenance-tracker is reachable, the photo screen has an 
 
 New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. The first look at the photos (what it is, duplicates, where the plate is) uses the parts model (default claude-sonnet-5-5) for speed; the serial number is then always read from a close-up by the nameplate model (default claude-opus-5-5). Both use the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
 
-Still to come in 0.2.0: finding the manuals, filing them in Google Drive, and drafting maintenance tasks for approval.
+### Finding manuals (beta.6)
+
+With **Find manuals** on, saving the equipment starts a background search on the server: Claude (the "finding manuals" model, default claude-sonnet-5-5) uses Anthropic's web search tool to find the manufacturer's PDFs. The server downloads each candidate itself and keeps it only if it really is a PDF (login and product pages are skipped, with the reason shown), then files it in a Google Drive staging folder: one document loose, two or more in a folder named for the equipment ("Brand Model - Owner's manual.pdf"). Results appear under **Review manuals**, where each document has **Manual looks right** or **Wrong file** (moves the server's copy to the Drive trash). You can also add a PDF yourself, for manuals behind a login. Drafting maintenance tasks from confirmed manuals comes next.
+
+Cards are kept in `pending-equipment.json` in the plugin's data folder; a finished card is removed after 30 days.
+
+### Connecting Google Drive
+
+Manuals are filed with [rclone](https://rclone.org) on the server, which must be installed there. Connect once, from **Review manuals**:
+
+1. On a computer with a browser and rclone (for example `brew install rclone` on a Mac), run `rclone authorize drive --drive-scope drive.file`.
+2. Sign in with the Google account that should own the files and allow access.
+3. Paste what rclone prints between `--->` and `<---End paste` (or all of its output) into the app and tap **Connect**.
+
+The plugin saves the token and creates the staging folder (default `advanced-maintenance-tracker-staging`) at the top of that account's My Drive. Share that folder with your own account to move checked manuals where you keep them.
+
+**Sign in on the server instead** runs the same sign-in on the server: open the Google link, allow access, then paste the address of the `127.0.0.1:53682` page that fails to load. This needs port 53682 free on the server; if another program holds it (for example a container that publishes it), use the computer method above.
+
+Once connected, the port isn't used again. The connection lasts until you disconnect or revoke it; because Google retires a sign-in that goes unused for about six months, the plugin touches the folder if nothing has used the connection for a week.
+
+rclone signs in with its own Google credentials and the `drive.file` permission, so the server can only see files and folders it created. The token is saved in `rclone.conf` in the plugin's data folder (mode 600).
+
+The sign-in code is adapted from [signalk-backup-server](https://github.com/dirkwa/signalk-backup-server) 0.7.1, Apache License 2.0; see `plugin/drive.js` and `LICENSE-signalk-backup-server`.
+
 
 ## Install (on the Signal K server)
 

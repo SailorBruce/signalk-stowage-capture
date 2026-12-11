@@ -23,6 +23,11 @@ const VERSION = require('../package.json').version
 const DEFAULT_VESSEL = 'Outbound 44 sailboat "Toodle-oo": Yanmar 4JH3-TE main engine with KM4A gearbox, NextWave generator, watermaker, two DC fridges, Espar heater, windlass, Tohatsu 20 HP dinghy outboard.'
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 const MAX_BODY = 25 * 1024 * 1024
+const MAX_PDF_BODY = 90 * 1024 * 1024 // a manual added from the phone, base64
+const DEFAULT_SEARCH_MODEL = 'claude-sonnet-5-5'
+const DEFAULT_STAGING = 'advanced-maintenance-tracker-staging'
+const { createDrive } = require('./drive')
+const { createManuals } = require('./manuals')
 const MAX_IMAGES = 4
 
 module.exports = function (app) {
@@ -33,6 +38,8 @@ module.exports = function (app) {
   }
 
   let options = {}
+  let drive = null
+  let manuals = null
 
   plugin.schema = {
     type: 'object',
@@ -54,6 +61,35 @@ module.exports = function (app) {
         default: DEFAULT_EQUIPMENT_MODEL,
         description: 'Reads the serial number from a close-up of the plate, where accuracy matters most. The first look at the photos (what it is, duplicates, where the plate is) uses the parts model above, which is faster.'
       },
+      searchModel: {
+        type: 'string',
+        title: 'Claude model for finding manuals',
+        default: DEFAULT_SEARCH_MODEL,
+        description: 'Searches the web for the manufacturer\'s manuals after equipment is added.'
+      },
+      maxDocs: {
+        type: 'number',
+        title: 'Most documents to file per piece of equipment',
+        default: 4
+      },
+      maxSearches: {
+        type: 'number',
+        title: 'Most web searches per manual search',
+        default: 5,
+        description: 'Each web search is billed by Anthropic in addition to the tokens.'
+      },
+      rclonePath: {
+        type: 'string',
+        title: 'rclone command',
+        default: 'rclone',
+        description: 'Used to file manuals in Google Drive. Connect Drive from the app\'s Review screen.'
+      },
+      stagingFolder: {
+        type: 'string',
+        title: 'Google Drive staging folder',
+        default: DEFAULT_STAGING,
+        description: 'Created at the top of the connected account\'s My Drive. Changing it after connecting needs a reconnect.'
+      },
       vesselContext: {
         type: 'string',
         title: 'About the boat',
@@ -74,10 +110,37 @@ module.exports = function (app) {
 
   plugin.start = function (opts) {
     options = opts || {}
+    const dataDir = app.getDataDirPath()
+    drive = createDrive({
+      dataDir,
+      log: m => app.debug(m),
+      error: m => app.error(m),
+      rclonePath: () => (options.rclonePath || 'rclone').trim(),
+      folderName: () => (options.stagingFolder || DEFAULT_STAGING).trim()
+    })
+    manuals = createManuals({
+      dataDir,
+      drive,
+      anthropic,
+      searchModel: () => (options.searchModel || DEFAULT_SEARCH_MODEL).trim(),
+      maxDocs: () => clampInt(options.maxDocs, 1, 8, 4),
+      maxSearches: () => clampInt(options.maxSearches, 1, 15, 5),
+      vessel: () => options.vesselContext ?? DEFAULT_VESSEL,
+      log: m => app.debug(m),
+      error: m => app.error(m)
+    })
+    // Daily check; the drive module only acts if the connection hasn't been
+    // used for a week.
+    clearInterval(keepAliveTimer)
+    keepAliveTimer = setInterval(() => drive.keepAlive(), 24 * 3600 * 1000)
     app.setPluginStatus(apiKey() ? `Ready, v${VERSION} (${model()}; nameplates ${equipmentModel()})` : `Running v${VERSION}, no API key: manual entry only`)
   }
 
-  plugin.stop = function () {}
+  let keepAliveTimer = null
+  plugin.stop = function () {
+    if (drive) drive.cancelAuthorize()
+    clearInterval(keepAliveTimer)
+  }
 
   function apiKey () {
     return (options.anthropicApiKey || process.env.ANTHROPIC_API_KEY || '').trim()
@@ -96,6 +159,8 @@ module.exports = function (app) {
       res.json({
         configured: !!apiKey(),
         version: VERSION,
+        drive: drive ? drive.connected() : false,
+        review: manuals ? manuals.list().filter(c => c.state !== 'done').length : 0,
         model: model(),
         equipmentModel: equipmentModel(),
         consumableCategory: (options.consumableCategory || 'Consumable').trim()
@@ -180,6 +245,78 @@ module.exports = function (app) {
         res.status(502).json({ error: e.message })
       }
     })
+
+    // ----- Google Drive connection -----
+    const ready = (res) => {
+      if (!drive || !manuals) { res.status(503).json({ error: 'The plugin is not started' }); return false }
+      return true
+    }
+    const fail = (res, e) => res.status(e.status || 500).json({ error: e.message })
+
+    router.get('/drive', (req, res) => { if (ready(res)) res.json(drive.status()) })
+    router.post('/drive/connect', async (req, res) => {
+      if (!ready(res)) return
+      try { res.json(await drive.startAuthorize()) } catch (e) { fail(res, e) }
+    })
+    router.post('/drive/callback', async (req, res) => {
+      if (!ready(res)) return
+      try {
+        const body = await readJson(req)
+        await drive.forwardCallback(body.url)
+        res.json({ ok: true })
+      } catch (e) { fail(res, Object.assign(e, { status: e.status || 400 })) }
+    })
+    router.post('/drive/token', async (req, res) => {
+      if (!ready(res)) return
+      try {
+        const body = await readJson(req)
+        await drive.saveToken(body.text)
+        res.json(drive.status())
+      } catch (e) { fail(res, e) }
+    })
+    router.post('/drive/cancel', (req, res) => { if (ready(res)) { drive.cancelAuthorize(); res.json(drive.status()) } })
+    router.post('/drive/disconnect', async (req, res) => {
+      if (!ready(res)) return
+      try { await drive.disconnect(); res.json(drive.status()) } catch (e) { fail(res, e) }
+    })
+
+    // ----- manual search and review -----
+    router.get('/manuals', (req, res) => { if (ready(res)) res.json({ cards: manuals.list(), types: manuals.DOC_TYPES, drive: drive.status() }) })
+    router.post('/manuals/search', async (req, res) => {
+      if (!ready(res)) return
+      try {
+        const body = await readJson(req)
+        const e = body.equipment || {}
+        if (!e.slug || !e.name) return res.status(400).json({ error: 'equipment slug and name are required' })
+        if (!apiKey()) return res.status(503).json({ error: 'No Anthropic API key configured in the plugin settings' })
+        res.json(manuals.start(e))
+      } catch (e) { fail(res, e) }
+    })
+    const withCard = (fn) => async (req, res) => {
+      if (!ready(res)) return
+      const card = manuals.get(req.params.id)
+      if (!card) return res.status(404).json({ error: 'No such review card' })
+      try { await fn(card, req, res) } catch (e) { app.error(`manuals: ${e.message}`); fail(res, e) }
+    }
+    router.post('/manuals/:id/retry', withCard((card, req, res) => {
+      if (!apiKey()) return res.status(503).json({ error: 'No Anthropic API key configured in the plugin settings' })
+      manuals.retry(card); res.json(card)
+    }))
+    router.post('/manuals/:id/docs/:doc/:action', withCard(async (card, req, res) => {
+      const doc = card.docs.find(d => d.id === req.params.doc)
+      if (!doc) return res.status(404).json({ error: 'No such document' })
+      if (req.params.action === 'confirm') await manuals.confirmDoc(card, doc)
+      else if (req.params.action === 'reject') await manuals.rejectDoc(card, doc)
+      else return res.status(400).json({ error: 'action must be confirm or reject' })
+      res.json(card)
+    }))
+    router.post('/manuals/:id/pdf', withCard(async (card, req, res) => {
+      const body = await readJson(req, MAX_PDF_BODY)
+      if (!body.pdf) return res.status(400).json({ error: 'pdf is required' })
+      await manuals.addPdf(card, body)
+      res.json(card)
+    }))
+    router.delete('/manuals/:id', withCard(async (card, req, res) => { await manuals.dismiss(card); res.json({ ok: true }) }))
   }
 
   // --- Claude call -------------------------------------------------------
@@ -568,6 +705,7 @@ module.exports = function (app) {
 }
 
 function arr (v) { return Array.isArray(v) ? v : [] }
+function clampInt (v, lo, hi, dflt) { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt }
 function str (v) { return typeof v === 'string' && v.trim() ? v.trim() : null }
 
 /** Pull the first JSON object out of a text reply (fenced or bare). */
@@ -601,7 +739,7 @@ function parseJsonObject (text) {
  * any upstream express.json() (small default limit) leaves the stream alone;
  * photos make these requests a few MB.
  */
-function readJson (req) {
+function readJson (req, limit = MAX_BODY) {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body) && Object.keys(req.body).length) {
     return Promise.resolve(req.body)
   }
@@ -610,7 +748,7 @@ function readJson (req) {
     const chunks = []
     req.on('data', c => {
       size += c.length
-      if (size > MAX_BODY) {
+      if (size > limit) {
         reject(Object.assign(new Error('Request too large'), { status: 413 }))
         req.destroy()
         return

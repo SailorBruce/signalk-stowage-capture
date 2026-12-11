@@ -105,3 +105,15 @@ details.plate summary { cursor: pointer; font-weight: 600; }
 details.plate pre { white-space: pre-wrap; font-size: 13px; margin: 8px 0 0; }
 .version { margin-top: 18px; }
 label.link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+
+/* Review manuals */
+.small-btn { padding: 8px 12px; font-size: 14px; }
+.mcard .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.mcard .doc { border-top: 1px solid var(--line); padding: 10px 0; }
+.mcard .doc:first-of-type { margin-top: 8px; }
+.mcard .btns { display: flex; gap: 8px; margin: 8px 0 0; }
+.mcard .btns button { flex: 1; }
+.mcard .addpdf { display: flex; gap: 8px; margin-top: 10px; }
+.mcard .addpdf select { flex: 1; }
+.badge.medium { white-space: nowrap; }
+pre.cmd { background: var(--chip, #eef2f5); padding: 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; font-size: 13px; margin: 6px 0; user-select: all; }

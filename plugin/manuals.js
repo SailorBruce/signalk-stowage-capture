@@ -1,0 +1,341 @@
+/*
+ * Manual search and the pending file.
+ *
+ * One "card" per piece of equipment: Claude searches the web for its manuals,
+ * shank downloads each candidate itself, keeps only real PDFs, and files them
+ * in the Drive staging folder. Bruce then marks each document "Manual looks
+ * right" or "Wrong file" (which moves shank's copy to the Drive trash).
+ * Drafting maintenance tasks from confirmed manuals comes in a later build.
+ *
+ * Cards live in pending-equipment.json in the plugin's data folder, written to
+ * a temporary file and renamed so a crash can't leave it half-written.
+ */
+'use strict'
+
+const fs = require('fs')
+const fsp = require('fs/promises')
+const path = require('path')
+const crypto = require('crypto')
+
+const DOC_TYPES = ['owner\'s manual', 'operator\'s manual', 'installation manual', 'service manual', 'parts list', 'specifications', 'other']
+const MAX_PDF_BYTES = 150 * 1024 * 1024
+const KEEP_DAYS = 30
+
+function createManuals ({ dataDir, drive, anthropic, searchModel, maxDocs, maxSearches, vessel, log, error }) {
+  const file = path.join(dataDir, 'pending-equipment.json')
+  const tmpDir = path.join(dataDir, 'tmp')
+  let cards = load()
+  let saving = Promise.resolve()
+
+  function load () {
+    let list = []
+    try { list = JSON.parse(fs.readFileSync(file, 'utf8')).cards || [] } catch (_) {}
+    // A search that was running when Signal K stopped won't finish by itself.
+    list.forEach(c => { if (c.state === 'searching') { c.state = 'error'; c.error = 'The search was interrupted (Signal K restarted). Search again.' } })
+    const cutoff = Date.now() - KEEP_DAYS * 86400000
+    return list.filter(c => !(c.state === 'done' && Date.parse(c.updated) < cutoff))
+  }
+
+  function save () {
+    const run = async () => {
+      await fsp.mkdir(dataDir, { recursive: true })
+      const tmp = file + '.tmp'
+      await fsp.writeFile(tmp, JSON.stringify({ version: 1, cards }, null, 2), { mode: 0o600 })
+      await fsp.rename(tmp, file)
+    }
+    saving = saving.then(run, run)
+    return saving
+  }
+
+  function touch (card) { card.updated = new Date().toISOString(); return save() }
+
+  function list () { return cards }
+  function get (id) { return cards.find(c => c.id === id) }
+
+  // A card is "done" once every document has been confirmed or rejected and
+  // nothing is still running. (Drafting will extend this.)
+  function settle (card) {
+    if (card.state === 'searching') return
+    const open = card.docs.filter(d => d.status === 'staged')
+    if (card.docs.length && !open.length) card.state = 'done'
+    else if (card.docs.length) card.state = 'check'
+  }
+
+  function start (equipment) {
+    const card = {
+      id: crypto.randomUUID(),
+      equipment: {
+        slug: equipment.slug,
+        name: equipment.name,
+        brand: equipment.brand || null,
+        model: equipment.model || null,
+        serial_number: equipment.serial_number || null
+      },
+      state: 'searching',
+      stage: 'Searching the web',
+      docs: [],
+      rejected: [],
+      notes: null,
+      error: null,
+      folder: null,
+      created: new Date().toISOString(),
+      updated: new Date().toISOString()
+    }
+    cards.unshift(card)
+    save()
+    run(card).catch(e => {
+      error(`manual search failed for ${card.equipment.name}: ${e.message}`)
+      card.state = 'error'; card.error = e.message; touch(card)
+    })
+    return card
+  }
+
+  function retry (card) {
+    card.state = 'searching'; card.stage = 'Searching the web'; card.error = null; card.rejected = []
+    touch(card)
+    run(card).catch(e => { card.state = 'error'; card.error = e.message; touch(card) })
+  }
+
+  async function run (card) {
+    if (!drive.connected()) throw new Error('Google Drive is not connected. Connect it from the Review screen, then search again.')
+    const found = await search(card)
+    card.notes = found.notes
+    card.stage = 'Downloading'
+    await touch(card)
+    await fsp.mkdir(tmpDir, { recursive: true })
+
+    const already = new Set(card.docs.map(d => d.url))
+    const kept = []
+    for (const cand of found.documents) {
+      if (kept.length >= maxDocs()) break
+      if (already.has(cand.url)) continue
+      try {
+        const local = await download(cand.url)
+        kept.push(Object.assign({}, cand, local))
+      } catch (e) {
+        card.rejected.push({ title: cand.title, url: cand.url, reason: e.message })
+      }
+    }
+    if (!kept.length) {
+      card.state = card.docs.length ? 'check' : 'nothing'
+      card.stage = null
+      await touch(card)
+      return
+    }
+
+    card.stage = 'Filing in Google Drive'
+    await touch(card)
+    // One document is filed loose; two or more share a folder named for the
+    // equipment. A card keeps the layout it started with.
+    const base = baseName(card.equipment)
+    if (card.folder === null) card.folder = card.docs.length + kept.length > 1 ? base : ''
+    for (const k of kept) {
+      try {
+        const rel = await freeName(card.folder, `${base} - ${title(k.type)}`)
+        const up = await drive.upload(k.tmp, rel)
+        card.docs.push({
+          id: crypto.randomUUID(),
+          title: k.title,
+          type: k.type,
+          publisher: k.publisher,
+          manufacturer: !!k.is_manufacturer,
+          fits: k.fits_reason,
+          url: k.url,
+          bytes: k.bytes,
+          pages: null,
+          remotePath: up.remotePath,
+          driveId: up.id,
+          link: up.link,
+          status: 'staged',
+          added: new Date().toISOString()
+        })
+      } catch (e) {
+        card.rejected.push({ title: k.title, url: k.url, reason: e.message })
+      } finally {
+        fsp.rm(k.tmp, { force: true }).catch(() => {})
+      }
+    }
+    card.stage = null
+    card.state = card.docs.length ? 'check' : 'nothing'
+    await touch(card)
+  }
+
+  // ----- the web search -----
+
+  async function search (card) {
+    const e = card.equipment
+    const prompt = [
+      'Find the manufacturer\'s documentation for this piece of equipment aboard a cruising boat, as downloadable PDF files.',
+      `About the boat: ${vessel()}`,
+      `Equipment: ${e.name}`,
+      e.brand ? `Brand: ${e.brand}` : '',
+      e.model ? `Model: ${e.model}` : '',
+      e.serial_number ? `Serial number: ${e.serial_number}` : '',
+      '',
+      'Wanted, in this order: owner\'s or operator\'s manual (with the maintenance schedule), installation manual, service manual, parts list.',
+      'Prefer the manufacturer\'s own site. Only include a document that is for this exact model or a model range that clearly includes it.',
+      'Only include direct links to PDF files (the URL itself should return the PDF), not product pages.',
+      `At most ${maxDocs()} documents, best first. If there are none, return an empty list and say why in notes.`,
+      '',
+      'Finish with one JSON object and nothing after it, in this form:',
+      '{"documents": [{"title": "...", "type": "one of: ' + DOC_TYPES.join(', ') + '", "url": "https://...pdf", "publisher": "...", "is_manufacturer": true, "fits_reason": "why it is for this model"}], "notes": "..."}'
+    ].filter(Boolean).join('\n')
+
+    const messages = [{ role: 'user', content: prompt }]
+    let data
+    // A server-side tool loop can pause; send it back to continue.
+    for (let turn = 0; turn < 4; turn++) {
+      data = await anthropic({
+        model: searchModel(),
+        max_tokens: 4000,
+        messages,
+        tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: maxSearches() }]
+      })
+      if (data.stop_reason !== 'pause_turn') break
+      messages.push({ role: 'assistant', content: data.content })
+    }
+    const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n')
+    const obj = lastJsonObject(text)
+    if (!obj) {
+      error(`manual search: no JSON answer (stop_reason=${data.stop_reason}); reply ends: ${JSON.stringify(text.slice(-300))}`)
+      throw new Error('Claude did not return a list of manuals. Search again.')
+    }
+    const docs = (Array.isArray(obj.documents) ? obj.documents : [])
+      .filter(d => d && /^https?:\/\//i.test(String(d.url || '')))
+      .map(d => ({
+        title: String(d.title || 'Manual').slice(0, 200),
+        type: DOC_TYPES.includes(String(d.type).toLowerCase()) ? String(d.type).toLowerCase() : 'other',
+        url: String(d.url),
+        publisher: d.publisher ? String(d.publisher).slice(0, 100) : null,
+        is_manufacturer: !!d.is_manufacturer,
+        fits_reason: d.fits_reason ? String(d.fits_reason).slice(0, 300) : null
+      }))
+    return { documents: docs, notes: obj.notes ? String(obj.notes).slice(0, 600) : null }
+  }
+
+  // ----- downloads -----
+
+  // Keep a candidate only if it really is a PDF: the first bytes must be
+  // "%PDF". Login pages, product pages and error pages are HTML and fail this.
+  async function download (url) {
+    const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(120000), headers: { 'user-agent': 'Mozilla/5.0 (signalk-stowage-capture)' } })
+    if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`)
+    const len = Number(res.headers.get('content-length') || 0)
+    if (len > MAX_PDF_BYTES) throw new Error(`too large (${Math.round(len / 1048576)} MB)`)
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.length > MAX_PDF_BYTES) throw new Error(`too large (${Math.round(buf.length / 1048576)} MB)`)
+    if (buf.subarray(0, 1024).indexOf('%PDF') < 0) {
+      const head = buf.subarray(0, 200).toString('utf8').toLowerCase()
+      throw new Error(head.includes('<html') || head.includes('<!doctype') ? 'not a PDF (a web page, possibly a login or product page)' : 'not a PDF')
+    }
+    const tmp = path.join(tmpDir, crypto.randomUUID() + '.pdf')
+    await fsp.writeFile(tmp, buf, { mode: 0o600 })
+    return { tmp, bytes: buf.length }
+  }
+
+  // ----- actions from the Review screen -----
+
+  async function confirmDoc (card, doc) {
+    doc.status = 'confirmed'; doc.decided = new Date().toISOString()
+    settle(card); await touch(card)
+  }
+
+  async function rejectDoc (card, doc) {
+    if (doc.remotePath) {
+      try { await drive.trash(doc.remotePath) } catch (e) {
+        // Already moved or deleted in Drive: nothing left to trash.
+        if (!/not found|doesn't exist|directory not found|object not found/i.test(e.message)) throw e
+      }
+    }
+    doc.status = 'rejected'; doc.decided = new Date().toISOString()
+    settle(card); await touch(card)
+  }
+
+  // A PDF Bruce adds himself (from the phone), filed the same way.
+  async function addPdf (card, { pdf, type, title: t }) {
+    const buf = Buffer.from(String(pdf).replace(/^data:[^,]*,/, ''), 'base64')
+    if (buf.subarray(0, 1024).indexOf('%PDF') < 0) throw Object.assign(new Error('That file is not a PDF'), { status: 400 })
+    await fsp.mkdir(tmpDir, { recursive: true })
+    const tmp = path.join(tmpDir, crypto.randomUUID() + '.pdf')
+    await fsp.writeFile(tmp, buf, { mode: 0o600 })
+    try {
+      const docType = DOC_TYPES.includes(type) ? type : 'other'
+      const base = baseName(card.equipment)
+      if (card.folder === null) card.folder = ''
+      const rel = await freeName(card.folder, `${base} - ${title(docType)}`)
+      const up = await drive.upload(tmp, rel)
+      card.docs.push({
+        id: crypto.randomUUID(),
+        title: String(t || title(docType)).slice(0, 200),
+        type: docType,
+        publisher: 'Added by you',
+        manufacturer: false,
+        fits: null,
+        url: null,
+        bytes: buf.length,
+        remotePath: up.remotePath,
+        driveId: up.id,
+        link: up.link,
+        status: 'staged',
+        added: new Date().toISOString()
+      })
+      if (card.state !== 'searching') card.state = 'check'
+      await touch(card)
+    } finally {
+      fsp.rm(tmp, { force: true }).catch(() => {})
+    }
+  }
+
+  async function dismiss (card) {
+    cards = cards.filter(c => c !== card)
+    await save()
+  }
+
+  // ----- names -----
+
+  async function freeName (folder, stem) {
+    const clean = safe(stem)
+    for (let n = 1; n < 50; n++) {
+      const name = n === 1 ? `${clean}.pdf` : `${clean} (${n}).pdf`
+      const rel = folder ? `${safe(folder)}/${name}` : name
+      if (!(await drive.exists(rel))) return rel
+    }
+    return (folder ? `${safe(folder)}/` : '') + `${clean} ${Date.now()}.pdf`
+  }
+
+  return { list, get, start, retry, confirmDoc, rejectDoc, addPdf, dismiss, DOC_TYPES }
+}
+
+function baseName (e) {
+  return [e.brand, e.model].filter(Boolean).join(' ') || e.name || 'Equipment'
+}
+function title (type) {
+  const t = String(type || 'other')
+  return t === 'other' ? 'Document' : t.charAt(0).toUpperCase() + t.slice(1)
+}
+// Drive accepts almost anything, but keep names safe for downloads and rclone.
+function safe (s) {
+  return String(s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
+// The last JSON object in a reply (the search may write prose and cite sources first).
+function lastJsonObject (text) {
+  if (!text) return null
+  const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map(m => m[1])
+  for (const c of fenced.reverse()) { try { const o = JSON.parse(c); if (o && typeof o === 'object') return o } catch (_) {} }
+  let end = text.lastIndexOf('}')
+  while (end > 0) {
+    let depth = 0
+    for (let i = end; i >= 0; i--) {
+      if (text[i] === '}') depth++
+      else if (text[i] === '{' && --depth === 0) {
+        try { const o = JSON.parse(text.slice(i, end + 1)); if (o && typeof o === 'object' && !Array.isArray(o)) return o } catch (_) {}
+        break
+      }
+    }
+    end = text.lastIndexOf('}', end - 1)
+  }
+  return null
+}
+
+module.exports = { createManuals, lastJsonObject }
