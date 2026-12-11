@@ -264,18 +264,20 @@
     }
     var VND = { contentType: 'application/vnd.stowage-capture+json' }
     api('POST', CAPTURE + '/identify-equipment', payload, VND).then(function (r) {
-      var box = r.nameplate_box
-      var photo = r.nameplate_photo && S.photos[r.nameplate_photo - 1]
-      var area = box ? (box.right - box.left) * (box.bottom - box.top) : 1
-      // The serial number is always read by the close-up model when a plate
-      // was found. A small plate is cut from the full-size original; a photo
-      // that is mostly plate already is sent as it is.
-      if (!photo) return r
-      S.ai = { state: 'pending', stage: 'closeup' }
+      // The serial number is always read by the close-up model when a label
+      // was found, from every photo showing part of it (a label wrapped round a
+      // cylinder is spread over several). A small label is cut from the
+      // full-size original; a photo that is mostly label is sent as it is.
+      var views = (r.plate_views || []).filter(function (v) { return S.photos[v.photo - 1] })
+      if (!views.length) return r
+      S.ai = { state: 'pending', stage: 'closeup', views: views.length }
       if (S.step === 'eqreview' && !S.eqForm) render()
-      var img = box && photo.file && area < 0.5 ? cropPlate(photo.file, box) : Promise.resolve(photo.uri)
-      return img
-        .then(function (img) { return api('POST', CAPTURE + '/read-plate', { image: img, hint: S.hint }, VND) })
+      return Promise.all(views.map(function (v) {
+        var photo = S.photos[v.photo - 1], b = v.box
+        var area = b ? (b.right - b.left) * (b.bottom - b.top) : 1
+        return b && photo.file && area < 0.5 ? cropPlate(photo.file, b) : photo.uri
+      }))
+        .then(function (imgs) { return api('POST', CAPTURE + '/read-plate', { images: imgs, hint: S.hint }, VND) })
         .then(function (close) { return mergePlate(r, close) }, function (e) { r.closeup = 'failed: ' + e.message; return r })
     }).then(function (r) {
       S.ai = { state: 'done', result: r }
@@ -482,7 +484,7 @@
     eqreview: function () {
       if (!S.eqForm) {
         return '<h2>Reading the nameplate…</h2><div class="card center"><p><span class="spinner"></span> ' +
-          (S.ai.stage === 'closeup' ? 'Taking a closer look at the nameplate.' : 'Claude is reading the photos.') + '</p>' +
+          (S.ai.stage === 'closeup' ? 'Taking a closer look at the nameplate' + (S.ai.views > 1 ? ' (' + S.ai.views + ' views)' : '') + '.' : 'Claude is reading the photos.') + '</p>' +
           '<button class="link" data-act="eqskipai">Fill it in myself instead</button></div>' +
           footer('<button data-act="back" data-to="capture">Back</button>', '')
       }
@@ -501,7 +503,7 @@
           (r.serial_status !== 'not_on_plate' ? ' <button class="link" data-act="retakeplate">Retake the nameplate close-up</button>' : '') + '</div>'
       }
       if (r.plate_text) {
-        h += '<details class="card plate"><summary>What Claude read on the plate' + (r.closeup === 'used' ? ' (close-up)' : '') + readTimes(r) + '</summary><pre>' + esc(r.plate_text) + '</pre></details>'
+        h += '<details class="card plate"><summary>What Claude read on the plate' + (r.closeup === 'used' ? ' (close-up' + (r.closeup_views > 1 ? ' of ' + r.closeup_views + ' views' : '') + ')' : '') + readTimes(r) + '</summary><pre>' + esc(r.plate_text) + '</pre></details>'
       }
 
       // What to do with it
@@ -563,7 +565,7 @@
       var s = S.saved
       return '<h2>' + esc(s.title) + ' ✓</h2><div class="card"><b>' + esc(s.name) + '</b><div class="small muted">' + esc(s.summary) + '</div></div>' +
         '<div class="card"><ul class="log">' + S.log.map(function (l) { return '<li class="' + (l.ok === false ? 'bad' : 'ok') + '">' + (l.ok === false ? '✗ ' : '✓ ') + esc(l.text) + '</li>' }).join('') + '</ul></div>' +
-        '<p class="center"><a href="/signalk-advanced-maintenance-tracker/" class="small">Open the Maintenance Tracker</a></p>' +
+        '<p class="center"><a href="/signalk-advanced-maintenance-tracker/#/equipment/' + encodeURIComponent(s.slug) + '" class="small">Open ' + esc(s.name) + ' in the Maintenance Tracker</a></p>' +
         footer('', '<button class="primary big" data-act="newitem">📷 Add more</button>')
     },
 
@@ -702,12 +704,13 @@
     return ''
   }
 
-  var EQ_ROLES = ['The whole unit', 'Nameplate close-up', 'Another view', 'Another view']
+  var EQ_ROLES = ['The whole unit', 'Nameplate close-up', 'More of the nameplate', 'More of the nameplate']
   var ITEM_ROLES = ['The item or its packaging', 'Label or part number close-up', 'Another view', 'Another view']
   var EQ_GUIDE = {
     roles: EQ_ROLES,
     steps: ['<b>The whole unit</b>, so Claude can tell what it is and how it is fitted.',
-      '<b>A close-up of the nameplate</b>: fill the frame with the plate, hold steady, and tilt the phone or shade the plate to avoid glare.'],
+      '<b>A close-up of the nameplate</b>: fill the frame with the plate, hold steady, and tilt the phone or shade the plate to avoid glare.',
+      '<b>If the label wraps around the unit</b>, take one close-up of each side, so that between them every part of the label is readable.'],
     afterOne: 'Add the nameplate close-up next: it is how the serial number gets read.',
     note: 'The photos are used to read the nameplate and are not kept.'
   }
@@ -762,6 +765,7 @@
     if (close.serial_number || !r.serial_number) r.serial_status = close.serial_status
     if (close.notes_for_user) r.notes_for_user = [r.notes_for_user, close.notes_for_user].filter(Boolean).join(' ')
     r.closeup = 'used'
+    r.closeup_views = (r.plate_views || []).length
     r.closeup_ms = close.elapsed_ms
     return r
   }
@@ -1152,6 +1156,7 @@
       S.saved = {
         title: title,
         name: eq.name,
+        slug: eq.slug,
         summary: [eq.brand, eq.model].filter(Boolean).join(' ') + (eq.serial_number ? ', serial ' + eq.serial_number : '')
       }
       S.step = 'eqdone'; render()

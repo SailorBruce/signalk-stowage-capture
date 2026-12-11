@@ -171,9 +171,10 @@ module.exports = function (app) {
       if (!apiKey()) {
         return res.status(503).json({ error: 'No Anthropic API key configured in the plugin settings' })
       }
-      if (!body.image) return res.status(400).json({ error: 'image is required' })
+      const images = (Array.isArray(body.images) ? body.images : body.image ? [body.image] : []).slice(0, MAX_IMAGES)
+      if (!images.length) return res.status(400).json({ error: 'images[] is required' })
       try {
-        res.json(await readPlate({ image: body.image, hint: String(body.hint || '').slice(0, 500) }))
+        res.json(await readPlate({ images, hint: String(body.hint || '').slice(0, 500) }))
       } catch (e) {
         app.error(`read-plate failed: ${e.message}`)
         res.status(502).json({ error: e.message })
@@ -330,7 +331,8 @@ module.exports = function (app) {
   // How serial numbers are usually marked; shared by both prompts.
   const PLATE_GUIDE = 'Serial numbers are usually labelled S/N, SN, Ser. No., Serial No. or No., and may be stamped or engraved into metal, ' +
     'printed on a separate sticker, or handwritten. Model may be labelled Model, Mod., Type or P/N. Copy characters exactly; ' +
-    'do not "correct" them. If one or two characters are unclear, give your best reading and say which in notes_for_user.'
+    'do not "correct" them. Watch for look-alike characters (1, I and l; 0 and O; 5 and S; 8 and B; 2 and Z): serial numbers often mix ' +
+    'letters and digits, so report what is printed, and name any character you are unsure of in notes_for_user.'
 
   // Fields read from the plate itself. plate_text comes first so the model
   // transcribes everything before choosing values from it.
@@ -350,18 +352,31 @@ module.exports = function (app) {
   const EQUIPMENT_SCHEMA = {
     type: 'object',
     additionalProperties: false,
-    required: PLATE_KEYS.concat(['nameplate_photo', 'box_left', 'box_top', 'box_right', 'box_bottom',
+    required: PLATE_KEYS.concat(['plate_views',
       'name', 'description', 'purchase_date', 'existing_tags', 'new_tags', 'match_equipment_slug',
       'match_reason', 'spare_item_id', 'confidence', 'notes_for_user']),
     properties: Object.assign({}, PLATE_PROPS, {
-      nameplate_photo: { type: ['integer', 'null'], description: 'Number of the photo (1 = first) that shows the nameplate most clearly. null if none does.' },
-      box_left: { ...NULLABLE_NUMBER, description: 'Nameplate bounding box in that photo, as fractions of its width and height from 0 to 1. null if no nameplate.' },
-      box_top: NULLABLE_NUMBER,
-      box_right: NULLABLE_NUMBER,
-      box_bottom: NULLABLE_NUMBER,
+      plate_views: {
+        type: 'array',
+        description: 'Every photo that shows part of the nameplate or label, with the label\'s bounding box in that photo as fractions of its width and height (0 to 1). ' +
+          'A label wrapped around a cylinder is often spread over several photos: list each one. Empty if no label is visible.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['photo', 'box_left', 'box_top', 'box_right', 'box_bottom'],
+          properties: {
+            photo: { type: 'integer', description: 'Photo number, 1 = first.' },
+            box_left: { type: 'number' },
+            box_top: { type: 'number' },
+            box_right: { type: 'number' },
+            box_bottom: { type: 'number' }
+          }
+        }
+      },
       name: { type: 'string', description: 'Short equipment name in the style of the existing list, e.g. "Water heater" or "Bilge pump, aft".' },
       description: { type: ['string', 'null'], description: 'One or two sentences: what it is and which system aboard it belongs to.' },
-      purchase_date: { type: ['string', 'null'], description: 'YYYY-MM-DD only if the owner\'s note gives a purchase or install date.' },
+      purchase_date: { type: ['string', 'null'], description: 'Install or purchase date as YYYY-MM-DD, from the owner\'s note or from a date written or marked on the unit itself ' +
+        '(e.g. "Installed June \'25" gives 2025-06-01). Use the 1st when only the month is given and say so in notes_for_user. null if neither gives one.' },
       existing_tags: { type: 'array', items: { type: 'string' }, description: 'Tags copied exactly from the provided tag list that fit.' },
       new_tags: { type: 'array', items: { type: 'string' }, description: 'At most 2 new tags, only if nothing existing fits.' },
       match_equipment_slug: { type: ['string', 'null'], description: 'slug of an existing equipment record that is this same unit or model (same brand and model). null if none.' },
@@ -389,7 +404,9 @@ module.exports = function (app) {
       order,
       'First transcribe the nameplate in full (plate_text), then fill in the other fields from it and from the photos.',
       PLATE_GUIDE,
-      'Also give the nameplate\'s position (nameplate_photo and the box) so a close-up can be cut from the full-size photo for a second read.',
+      'The label may wrap around the unit, with different fields visible in different photos: combine them. ' +
+        'List every photo showing part of the label in plate_views, with its box, so close-ups can be cut from the full-size photos for a second read.',
+      'Also look for dates written or marked on the unit, such as an install date in marker pen.',
       hint ? `The owner adds: "${hint}"` : '',
       '',
       'Equipment already recorded (slug | name | brand | model | serial number):',
@@ -417,13 +434,15 @@ module.exports = function (app) {
     return out
   }
 
-  async function readPlate ({ image, hint }) {
-    const content = imageBlocks([image])
+  async function readPlate ({ images, hint }) {
+    const content = imageBlocks(images)
     content.push({
       type: 'text',
       text: [
-        'This is a close-up of an equipment nameplate aboard a boat.',
-        'Transcribe the plate in full (plate_text), then fill in the fields from it.',
+        images.length > 1
+          ? `These ${images.length} images are close-ups of the same equipment nameplate or label aboard a boat, for example different sides of a label wrapped around a cylinder. ` +
+            'Each may show only part of it. Combine them into one transcription (plate_text), then fill in the fields, taking each from the image where it is clearest.'
+          : 'This is a close-up of an equipment nameplate aboard a boat. Transcribe the plate in full (plate_text), then fill in the fields from it.',
         PLATE_GUIDE,
         hint ? `The owner adds: "${hint}"` : ''
       ].join('\n')
@@ -456,13 +475,20 @@ module.exports = function (app) {
     const tagMap = new Map(tags.map(t => [t.toLowerCase(), t]))
     const existing = arr(r.existing_tags).map(t => tagMap.get(String(t).toLowerCase())).filter(Boolean)
     const fresh = arr(r.new_tags).map(String).map(t => t.trim()).filter(t => t && !tagMap.has(t.toLowerCase())).slice(0, 2)
-    // Keep the box only if it is a sensible rectangle inside the photo.
-    const b = [r.box_left, r.box_top, r.box_right, r.box_bottom].map(Number)
-    const boxOk = b.every(v => Number.isFinite(v) && v >= 0 && v <= 1) && b[2] - b[0] > 0.02 && b[3] - b[1] > 0.02
-    const photo = Number.isInteger(r.nameplate_photo) && r.nameplate_photo >= 1 && r.nameplate_photo <= photos ? r.nameplate_photo : null
+    // Keep views that name a real photo, one per photo; a box that isn't a
+    // sensible rectangle inside the photo is dropped (the whole photo is used).
+    const seen = new Set()
+    const views = arr(r.plate_views).filter(v => {
+      const ok = v && Number.isInteger(v.photo) && v.photo >= 1 && v.photo <= photos && !seen.has(v.photo)
+      if (ok) seen.add(v.photo)
+      return ok
+    }).slice(0, MAX_IMAGES).map(v => {
+      const b = [v.box_left, v.box_top, v.box_right, v.box_bottom].map(Number)
+      const boxOk = b.every(x => Number.isFinite(x) && x >= 0 && x <= 1) && b[2] - b[0] > 0.02 && b[3] - b[1] > 0.02
+      return { photo: v.photo, box: boxOk ? { left: b[0], top: b[1], right: b[2], bottom: b[3] } : null }
+    })
     return Object.assign(plateFields(r), {
-      nameplate_photo: photo,
-      nameplate_box: photo && boxOk ? { left: b[0], top: b[1], right: b[2], bottom: b[3] } : null,
+      plate_views: views,
       name: str(r.name) || '',
       description: str(r.description),
       purchase_date: /^\d{4}-\d{2}-\d{2}$/.test(r.purchase_date || '') ? r.purchase_date : null,
