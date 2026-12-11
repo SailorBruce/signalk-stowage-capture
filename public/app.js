@@ -661,8 +661,21 @@
         '<div><div class="small muted">Stowing at</div><div><b>' + esc(locPath(S.locId)) + '</b></div>' +
         '<button class="link small" data-act="back" data-to="location">Change location</button>' +
         (r.confidence ? '<div><span class="badge ' + r.confidence + '">' + r.confidence + ' confidence</span></div>' : '') +
-        '</div></div>'
-      if (r.notes_for_user) h += '<div class="banner warn">⚠️ ' + esc(r.notes_for_user) + '</div>'
+        '</div></div>' + itemHint(r, 'location')
+      // Claude's checks: "verify" hints sit under the field they concern; the
+      // rest are folded away. Verify checks for a field not on screen go in a
+      // short list here.
+      var onScreen = { location: 1, quantity: 1, tags: 1, maintenance_tasks: 1 }
+      if (f.mode === 'new') { onScreen.name = 1; onScreen.part_number = 1 }
+      if (f.consumable && f.mode === 'new') onScreen.expires_at = 1
+      var checks = r.checks || []
+      var loose = checks.filter(function (c) { return c.action === 'verify' && !onScreen[c.field] })
+      var infos = checks.filter(function (c) { return c.action !== 'verify' })
+      if (loose.length) h += '<div class="checklist"><b>To check on the item</b><ul>' + loose.map(function (c) { return '<li>' + esc(c.note) + '</li>' }).join('') + '</ul></div>'
+      if (infos.length) {
+        h += '<details class="notes small"><summary>Notes from Claude (' + infos.length + ')</summary><ul>' +
+          infos.map(function (c) { return '<li>' + esc(c.note) + '</li>' }).join('') + '</ul></details>'
+      }
 
       // Duplicate handling
       var dup = f.dupId && S.items.filter(function (i) { return i.id === f.dupId })[0]
@@ -674,12 +687,12 @@
 
       h += '<div class="card">'
       if (f.mode === 'new') {
-        h += '<label class="f">Name</label><input data-bind="form.name" value="' + esc(f.name) + '">'
+        h += '<label class="f">Name</label><input data-bind="form.name" value="' + esc(f.name) + '">' + itemHint(r, 'name')
       }
       h += '<label class="f">' + (f.mode === 'merge' ? 'Quantity to add' : 'Quantity') + '</label>' +
-        '<div class="stepper"><button data-act="qty" data-d="-1">−</button><input id="qty" type="number" inputmode="numeric" min="1" data-bind="form.qty" value="' + esc(f.qty) + '"><button data-act="qty" data-d="1">+</button></div>'
+        '<div class="stepper"><button data-act="qty" data-d="-1">−</button><input id="qty" type="number" inputmode="numeric" min="1" data-bind="form.qty" value="' + esc(f.qty) + '"><button data-act="qty" data-d="1">+</button></div>' + itemHint(r, 'quantity')
       if (f.mode === 'new') {
-        h += '<label class="f">Notes</label><textarea data-bind="form.notes">' + esc(f.notes) + '</textarea>'
+        h += '<label class="f">Notes</label><textarea data-bind="form.notes">' + esc(f.notes) + '</textarea>' + itemHint(r, 'part_number')
       }
       h += '</div>'
 
@@ -688,7 +701,7 @@
         '<input type="checkbox" data-act="consumable" ' + (f.consumable ? 'checked' : '') + '></div>'
       if (f.consumable && f.mode === 'new') {
         h += '<div class="row"><div><label class="f">Restock target (keep aboard)</label><input type="number" inputmode="numeric" min="0" data-bind="form.target" value="' + esc(f.target) + '"></div>' +
-          '<div><label class="f">Expires</label><input type="date" data-bind="form.expires" value="' + esc(f.expires) + '"></div></div>'
+          '<div><label class="f">Expires</label><input type="date" data-bind="form.expires" value="' + esc(f.expires) + '">' + itemHint(r, 'expires_at') + '</div></div>'
       }
       if (f.mode === 'new') {
         h += '<div class="row"><div><label class="f">Acquired</label><input type="date" data-bind="form.acquired" value="' + esc(f.acquired) + '"></div>' +
@@ -703,10 +716,10 @@
       }).join('') + (f.tags.length ? '' : '<span class="muted small">No tags yet</span>') + '</div>' +
         '<input id="tq" style="margin-top:10px" data-bind="form.tagQuery" placeholder="Add a tag…" value="' + esc(f.tagQuery) + '" autocomplete="off">' +
         '<div id="tagdrop">' + tagDropHtml() + '</div>' +
-        '<p class="small muted">Dashed tags are new categories — they’re only created if ticked.</p></div>'
+        '<p class="small muted">Dashed tags are new categories — they’re only created if ticked.</p>' + itemHint(r, 'tags') + '</div>'
 
       // Maintenance tasks
-      h += '<h3>Maintenance tasks that use it</h3><div class="card">'
+      h += '<h3>Maintenance tasks that use it</h3><div class="card">' + itemHint(r, 'maintenance_tasks')
       if (S.tasks === null) {
         h += '<p class="muted small">Maintenance tracker not reachable — skipping task links.</p>'
       } else {
@@ -836,7 +849,7 @@
       if (r.serial_status === 'partly_legible') out.push('Only partly legible. <button class="link" data-act="retakeplate">Retake the nameplate close-up</button>')
       if (r.serial_status === 'not_on_plate') out.push('No serial number on the plate.')
     }
-    return out.length ? '<div class="hint">' + out.map(function (t) { return '<div>Check: ' + t + '</div>' }).join('') + '</div>' : ''
+    return out.length ? '<div class="hint">' + out.map(function (t) { return '<div>' + checkText(t) + '</div>' }).join('') + '</div>' : ''
   }
 
   // Copy to the clipboard. The page is served over plain http from shank, where
@@ -850,6 +863,13 @@
     document.body.removeChild(ta)
     return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'))
   }
+
+  function itemHint (r, key) {
+    var out = ((r && r.checks) || []).filter(function (c) { return c.action === 'verify' && c.field === key })
+    return out.length ? '<div class="hint">' + out.map(function (c) { return '<div>' + checkText(esc(c.note)) + '</div>' }).join('') + '</div>' : ''
+  }
+  // "Check: …", unless the note already starts with "Check".
+  function checkText (t) { return /^check\b/i.test(t) ? t : 'Check: ' + t }
 
   function readTimes (r) {
     var t = [r.elapsed_ms, r.closeup_ms].filter(function (x) { return x > 0 }).map(function (x) { return Math.round(x / 1000) + ' s' })
@@ -941,10 +961,18 @@
         c.rejected.map(function (r) { return '<li>' + esc(r.title || r.url) + ': ' + esc(r.reason) + (r.url ? ' (<a href="' + esc(r.url) + '" target="_blank" rel="noopener">link</a>)' : '') + '</li>' }).join('') + '</ul></details>'
     }
     if (c.state !== 'searching' && c.state !== 'drafting') {
+      if (c.missingDoc) h += '<div class="checklist">The manuals refer to <b>' + esc(c.missingDoc) + '</b>, which isn’t on this card.</div>'
+      if (c.lastSearchFound === 0 && c.searchHint) h += '<p class="small muted">The last search, for “' + esc(c.searchHint) + '”, found nothing new.</p>'
+      if (S.lookFor === c.id) {
+        h += '<div class="lookfor"><label class="f">What to look for (optional)</label>' +
+          '<textarea data-bind="lookHint" rows="2" placeholder="e.g. the IOM (installation, operation and maintenance) manual">' + esc(S.lookHint || '') + '</textarea>' +
+          '<p class="btns"><button class="primary" data-act="lookgo" data-card="' + c.id + '">Search</button> <button data-act="lookcancel">Cancel</button></p></div>'
+      } else {
+        h += '<p><button data-act="lookfor" data-card="' + c.id + '">Look for more manuals</button></p>'
+      }
       h += '<div class="addpdf"><select id="pt-' + c.id + '">' + (S.manuals.types || []).map(function (t) { return '<option>' + esc(t) + '</option>' }).join('') + '</select> ' +
         '<button data-act="addpdf" data-card="' + c.id + '">Add a PDF</button></div>' +
-        '<p class="small">' + (c.state === 'nothing' || c.state === 'error' ? '<button class="link" data-act="mretry" data-card="' + c.id + '">Search again</button> · ' : '') +
-        '<button class="link" data-act="mdismiss" data-card="' + c.id + '">Remove this card</button></p>'
+        '<p class="small"><button class="link" data-act="mdismiss" data-card="' + c.id + '">Remove this card</button></p>'
     }
     return h + '</div>'
   }
@@ -1418,7 +1446,17 @@
         function (e) { toast('Stopped after ' + n + ': ' + e.message) })
         .then(loadManuals).then(function () { rerender(); pollManuals() })
     },
-    mretry: function (el) { cardAction(el, '/retry') },
+    lookfor: function (el) {
+      var c = cardById(el.getAttribute('data-card'))
+      S.lookFor = c.id; S.lookHint = c.missingDoc ? 'The ' + c.missingDoc.replace(/^the\s+/i, '') : (c.searchHint || '')
+      rerender()
+    },
+    lookcancel: function () { S.lookFor = null; rerender() },
+    lookgo: function (el) {
+      var hint = (S.lookHint || '').trim()
+      S.lookFor = null
+      cardAction(el, '/retry', 'POST', { hint: hint })
+    },
     mdismiss: function (el) {
       if (!window.confirm('Remove this card? Files already in Drive stay there.')) return
       cardAction(el, '', 'DELETE')

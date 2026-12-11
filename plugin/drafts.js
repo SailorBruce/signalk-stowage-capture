@@ -42,6 +42,8 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
       const kept = (card.drafts || []).filter(x => x.status !== 'pending')
       card.drafts = kept.concat(drafts.filter(n => !kept.some(k => sameTask(k, n))))
       card.draftNote = drafts.length ? null : (noTasksReason(text) || 'Claude found no recurring maintenance in the confirmed manuals.')
+      const miss = /MISSING:\s*(.+)/i.exec(text)
+      card.missingDoc = miss && !/^none\b/i.test(miss[1].trim()) ? miss[1].trim().replace(/^["']|["']$/g, '').slice(0, 200) : null
       card.draftState = 'ready'
       card.stage = null
     } catch (e) {
@@ -109,6 +111,7 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
       '### END',
       '',
       'If the manuals give no recurring maintenance at all, write only: NO TASKS: <one-sentence reason>',
+      'Last, on its own line: MISSING: <a document these manuals refer to for maintenance details that is not attached, e.g. "Installation, Operation and Maintenance (IOM) manual">, or MISSING: none',
       '',
       'Existing tasks for this equipment (slug | name | interval):',
       mine.length ? mine.map(t => `${t.slug} | ${t.name} | ${t.interval || ''}`).join('\n') : '(none)',

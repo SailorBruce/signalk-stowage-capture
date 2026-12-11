@@ -19,6 +19,8 @@
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
 const DEFAULT_EQUIPMENT_MODEL = 'claude-opus-5-5'
+// Fields Claude may attach a check to when identifying an item.
+const ITEM_CHECK_FIELDS = ['name', 'quantity', 'part_number', 'expires_at', 'location', 'tags', 'maintenance_tasks', 'other']
 const VERSION = require('../package.json').version
 const DEFAULT_VESSEL = 'Outbound 44 sailboat "Toodle-oo": Yanmar 4JH3-TE main engine with KM4A gearbox, NextWave generator, watermaker, two DC fridges, Espar heater, windlass, Tohatsu 20 HP dinghy outboard.'
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
@@ -328,9 +330,11 @@ module.exports = function (app) {
       if (!card) return res.status(404).json({ error: 'No such review card' })
       try { await fn(card, req, res) } catch (e) { app.error(`manuals: ${e.message}`); fail(res, e) }
     }
-    router.post('/manuals/:id/retry', withCard((card, req, res) => {
+    router.post('/manuals/:id/retry', withCard(async (card, req, res) => {
       if (!apiKey()) return res.status(503).json({ error: 'No Anthropic API key configured in the plugin settings' })
-      manuals.retry(card); res.json(card)
+      if (card.state === 'searching' || card.state === 'drafting') return res.status(409).json({ error: 'This card is busy; wait for it to finish' })
+      const body = await readJson(req).catch(() => ({}))
+      manuals.retry(card, body.hint); res.json(card)
     }))
     router.post('/manuals/:id/docs/:doc/:action', withCard(async (card, req, res) => {
       const doc = card.docs.find(d => d.id === req.params.doc)
@@ -408,7 +412,21 @@ module.exports = function (app) {
           }
         },
         confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-        notes_for_user: { type: ['string', 'null'], description: 'Anything the person should double-check, e.g. "part number partly obscured".' }
+        checks: {
+          type: 'array',
+          description: 'Things for the owner to know, at most 4, each one short sentence (under 20 words), no repeats. ' +
+            'action "verify" only when the owner should look at the item to confirm a value (e.g. a partly obscured part number); ' +
+            '"info" for context that needs no action. Empty if nothing needs saying.',
+          items: {
+            type: 'object',
+            required: ['field', 'action', 'note'],
+            properties: {
+              field: { type: 'string', enum: ITEM_CHECK_FIELDS },
+              action: { type: 'string', enum: ['verify', 'info'] },
+              note: { type: 'string' }
+            }
+          }
+        }
       }
     }
   }
@@ -441,7 +459,8 @@ module.exports = function (app) {
       tasks.length ? tasks.map(t => `${t.slug} | ${t.name} | ${t.equipment || ''} | ${(t.consumables || []).join(', ')}`).join('\n') : '(none)',
       '',
       'Answer ONLY by calling the record_item tool once — no other text.',
-      'Rules: prefer existing categories over new ones; never invent part numbers; only link maintenance tasks that would actually use this exact item; suggest a location only when similar items already live there or the hint says so.'
+      'Rules: prefer existing categories over new ones; never invent part numbers; only link maintenance tasks that would actually use this exact item; suggest a location only when similar items already live there or the hint says so.',
+      'Put anything the owner should know in checks, each tied to the field it concerns; keep them short, and use "verify" only when the owner needs to look at the item.'
     ].join('\n')
 
     content.push({ type: 'text', text: ctx })
@@ -509,7 +528,8 @@ module.exports = function (app) {
         .filter(t => t && taskSet.has(t.slug))
         .map(t => ({ slug: t.slug, qty_per_service: Number(t.qty_per_service) > 0 ? Number(t.qty_per_service) : 1, reason: t.reason || '' })),
       confidence: ['high', 'medium', 'low'].includes(r.confidence) ? r.confidence : 'low',
-      notes_for_user: r.notes_for_user || null
+      checks: cleanChecks(arr(r.checks).concat(typeof r.notes_for_user === 'string' && r.notes_for_user.trim()
+        ? [{ field: 'other', action: 'info', note: r.notes_for_user }] : []), ITEM_CHECK_FIELDS)
     }
   }
 
@@ -712,10 +732,10 @@ module.exports = function (app) {
     })
   }
 
-  function cleanChecks (list) {
+  function cleanChecks (list, fields = CHECK_FIELDS) {
     const seen = new Set()
     return arr(list).filter(c => c && typeof c.note === 'string' && c.note.trim()).map(c => ({
-      field: CHECK_FIELDS.includes(c.field) ? c.field : 'other',
+      field: fields.includes(c.field) ? c.field : 'other',
       action: c.action === 'verify' ? 'verify' : 'info',
       note: c.note.trim().slice(0, 200)
     })).filter(c => { const k = c.field + '|' + c.note.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true }).slice(0, 6)

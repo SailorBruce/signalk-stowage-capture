@@ -141,3 +141,4 @@ details.setup ol { padding-left: 18px; }
 .mcard .draft pre.desc { white-space: pre-wrap; font: inherit; font-size: 13px; margin: 6px 0 0; }
 .mcard .draft .edit .row2 { display: flex; gap: 8px; }
 .mcard .draft .edit .row2 > * { flex: 1; }
+.mcard .lookfor { margin-top: 10px; }

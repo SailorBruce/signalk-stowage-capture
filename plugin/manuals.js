@@ -106,10 +106,22 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
     return card
   }
 
-  function retry (card) {
-    card.state = 'searching'; card.stage = 'Searching the web'; card.error = null; card.rejected = []
+  // Search again, keeping the card's documents and drafts. The hint (what to
+  // look for) and the documents already found go into the prompt.
+  function retry (card, hint) {
+    card.searchHint = String(hint || '').trim().slice(0, 500) || null
+    card.state = 'searching'; card.stage = 'Searching the web'; card.error = null
     touch(card)
     run(card).catch(e => { card.state = 'error'; card.error = e.message; touch(card) })
+  }
+
+  // After a search: back to whatever the card's documents and drafts say.
+  function finishSearch (card, foundNothing) {
+    card.stage = null
+    card.state = null
+    settle(card)
+    if (!card.state) card.state = card.docs.length ? 'done' : 'nothing'
+    card.lastSearchFound = foundNothing ? 0 : (card.lastSearchFound || 0)
   }
 
   async function run (card) {
@@ -133,8 +145,8 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
       }
     }
     if (!kept.length) {
-      card.state = card.docs.length ? 'check' : 'nothing'
-      card.stage = null
+      card.lastSearchFound = 0
+      finishSearch(card, true)
       await touch(card)
       return
     }
@@ -171,8 +183,8 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
         fsp.rm(k.tmp, { force: true }).catch(() => {})
       }
     }
-    card.stage = null
-    card.state = card.docs.length ? 'check' : 'nothing'
+    card.lastSearchFound = kept.length
+    finishSearch(card, false)
     await touch(card)
   }
 
@@ -192,6 +204,12 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
       'Prefer the manufacturer\'s own site. Only include a document that is for this exact model or a model range that clearly includes it.',
       'Only include direct links to PDF files (the URL itself should return the PDF), not product pages.',
       `At most ${maxDocs()} documents, best first. If there are none, return an empty list and say why in notes.`,
+      card.docs.length ? 'Already found, so do not return these again (look for other documents):\n' +
+        card.docs.map(d => `- ${d.title} (${d.type})${d.url ? ' ' + d.url : ''}`).join('\n') : '',
+      card.searchHint ? `The owner asks you to look for: "${card.searchHint}"` : '',
+      card.draftNote ? `When drafting from the documents found so far, Claude noted: "${card.draftNote}"` : '',
+      card.missingDoc ? `The documents found so far refer to this, which is still missing: "${card.missingDoc}"` : '',
+      card.notes ? `Notes from the earlier search: "${card.notes}"` : '',
       '',
       'Finish with one JSON object and nothing after it, in this form:',
       '{"documents": [{"title": "...", "type": "one of: ' + DOC_TYPES.join(', ') + '", "url": "https://...pdf", "publisher": "...", "is_manufacturer": true, "fits_reason": "why it is for this model"}], "notes": "..."}'
