@@ -285,6 +285,14 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
     await rclone(['copyto', `${REMOTE}:${s.folderName || folderName()}/${doc.remotePath}`, localPath])
   }
 
+  // Move a file within the staging folder. On Drive this is a server-side move
+  // (a change of parent folder), so the file keeps its ID and link.
+  async function move (fromRel, toRel) {
+    const s = readState()
+    const root = `${REMOTE}:${s.folderName || folderName()}/`
+    await rclone(['moveto', root + fromRel, root + toRel])
+  }
+
   // rclone's Drive backend moves deleted files to the trash by default.
   async function trash (relPath) {
     const s = readState()
@@ -310,7 +318,7 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
     try { await writeState(s) } catch (_) {}
   }
 
-  return { status, startAuthorize, saveToken, keepAlive, download, cancelAuthorize, forwardCallback, disconnect, upload, exists, trash, connected, setupFolder }
+  return { status, startAuthorize, saveToken, keepAlive, download, cancelAuthorize, forwardCallback, disconnect, upload, exists, trash, move, connected, setupFolder }
 }
 
 // GET without following redirects; returns status and Location header.

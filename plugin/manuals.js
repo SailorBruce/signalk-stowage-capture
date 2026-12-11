@@ -154,9 +154,9 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
     card.stage = 'Filing in Google Drive'
     await touch(card)
     // One document is filed loose; two or more share a folder named for the
-    // equipment. A card keeps the layout it started with.
+    // equipment. A loose document moves into the folder when a second arrives.
     const base = baseName(card.equipment)
-    if (card.folder === null) card.folder = card.docs.length + kept.length > 1 ? base : ''
+    await placeFor(card, kept.length)
     for (const k of kept) {
       try {
         const rel = await freeName(card.folder, `${base} - ${title(k.type)}`)
@@ -317,7 +317,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
     try {
       const docType = DOC_TYPES.includes(type) ? type : 'other'
       const base = baseName(card.equipment)
-      if (card.folder === null) card.folder = ''
+      await placeFor(card, 1)
       const rel = await freeName(card.folder, `${base} - ${title(docType)}`)
       const up = await drive.upload(tmp, rel)
       card.docs.push({
@@ -346,6 +346,47 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
     cards = cards.filter(c => c !== card)
     await save()
   }
+
+  // ----- folders -----
+
+  function liveDocs (card) { return card.docs.filter(d => d.status !== 'rejected') }
+
+  // Decide where `adding` more documents go, moving loose ones into the
+  // equipment's folder when the card is about to hold two or more.
+  async function placeFor (card, adding) {
+    const total = liveDocs(card).length + adding
+    if (card.folder === null || card.folder === undefined) { card.folder = total > 1 ? baseName(card.equipment) : ''; return }
+    if (card.folder === '' && total > 1) await consolidate(card)
+  }
+
+  // Move the card's loose documents into a folder named for the equipment.
+  // A file Bruce has already moved out of staging is left alone.
+  async function consolidate (card) {
+    const base = baseName(card.equipment)
+    card.folder = base
+    for (const d of liveDocs(card)) {
+      if (!d.remotePath || d.remotePath.includes('/')) continue
+      try {
+        if (!(await drive.exists(d.remotePath))) continue
+        const rel = await freeName(base, d.remotePath.replace(/\.pdf$/i, ''))
+        await drive.move(d.remotePath, rel)
+        log(`Moved ${d.remotePath} into ${rel}`)
+        d.remotePath = rel
+      } catch (e) { error(`Could not move ${d.remotePath} into the ${base} folder: ${e.message}`) }
+    }
+    await touch(card)
+  }
+
+  // Cards filed before this existed may hold two loose documents: tidy them
+  // once Drive is available.
+  setTimeout(async () => {
+    try {
+      if (!drive.connected()) return
+      for (const c of cards) {
+        if (c.state !== 'searching' && c.folder === '' && liveDocs(c).length > 1) await consolidate(c)
+      }
+    } catch (e) { error('Tidying manual folders failed: ' + e.message) }
+  }, 10000).unref()
 
   // ----- names -----
 
