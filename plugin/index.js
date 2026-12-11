@@ -28,6 +28,8 @@ const DEFAULT_SEARCH_MODEL = 'claude-sonnet-5-5'
 const DEFAULT_STAGING = 'advanced-maintenance-tracker-staging'
 const { createDrive } = require('./drive')
 const { createManuals } = require('./manuals')
+const { createDrafts } = require('./drafts')
+const DEFAULT_DRAFT_MODEL = 'claude-opus-5-5'
 const MAX_IMAGES = 4
 
 module.exports = function (app) {
@@ -60,6 +62,12 @@ module.exports = function (app) {
         title: 'Claude model for nameplate close-ups (Add equipment)',
         default: DEFAULT_EQUIPMENT_MODEL,
         description: 'Reads the serial number from a close-up of the plate, where accuracy matters most. The first look at the photos (what it is, duplicates, where the plate is) uses the parts model above, which is faster.'
+      },
+      draftModel: {
+        type: 'string',
+        title: 'Claude model for drafting maintenance tasks',
+        default: DEFAULT_DRAFT_MODEL,
+        description: 'Reads the confirmed manuals and drafts the schedule. Accuracy matters most here, so this defaults to the most capable model.'
       },
       searchModel: {
         type: 'string',
@@ -129,10 +137,21 @@ module.exports = function (app) {
       clientId: () => (options.googleClientId || '').trim(),
       clientSecret: () => (options.googleClientSecret || '').trim()
     })
+    const drafts = createDrafts({
+      dataDir,
+      drive,
+      anthropic,
+      uploadFile,
+      draftModel: () => (options.draftModel || DEFAULT_DRAFT_MODEL).trim(),
+      vessel: () => options.vesselContext ?? DEFAULT_VESSEL,
+      log: m => app.debug(m),
+      error: m => app.error(m)
+    })
     manuals = createManuals({
       dataDir,
       drive,
       anthropic,
+      drafts,
       searchModel: () => (options.searchModel || DEFAULT_SEARCH_MODEL).trim(),
       maxDocs: () => clampInt(options.maxDocs, 1, 8, 4),
       maxSearches: () => clampInt(options.maxSearches, 1, 15, 5),
@@ -316,9 +335,32 @@ module.exports = function (app) {
     router.post('/manuals/:id/docs/:doc/:action', withCard(async (card, req, res) => {
       const doc = card.docs.find(d => d.id === req.params.doc)
       if (!doc) return res.status(404).json({ error: 'No such document' })
-      if (req.params.action === 'confirm') await manuals.confirmDoc(card, doc)
-      else if (req.params.action === 'reject') await manuals.rejectDoc(card, doc)
+      const body = await readJson(req).catch(() => ({}))
+      const ctx = draftContext(body)
+      if (req.params.action === 'confirm') await manuals.confirmDoc(card, doc, ctx)
+      else if (req.params.action === 'reject') await manuals.rejectDoc(card, doc, ctx)
       else return res.status(400).json({ error: 'action must be confirm or reject' })
+      res.json(card)
+    }))
+    router.post('/manuals/:id/draft', withCard(async (card, req, res) => {
+      if (!apiKey()) return res.status(503).json({ error: 'No Anthropic API key configured in the plugin settings' })
+      const ctx = draftContext(await readJson(req))
+      if (!ctx) return res.status(400).json({ error: 'tasks and items are required' })
+      if (!manuals.startDraft(card, ctx)) return res.status(409).json({ error: 'Nothing to draft from: confirm a manual first, and decide every document on the card' })
+      res.json(card)
+    }))
+    router.post('/manuals/:id/drafts/:draft/:action', withCard(async (card, req, res) => {
+      const d = (card.drafts || []).find(x => x.id === req.params.draft)
+      if (!d) return res.status(404).json({ error: 'No such draft' })
+      if (d.status !== 'pending') return res.status(409).json({ error: 'That draft was already decided' })
+      const body = await readJson(req).catch(() => ({}))
+      if (req.params.action === 'approved') await manuals.draftApproved(card, d, body)
+      else if (req.params.action === 'reject') await manuals.draftRejected(card, d)
+      else return res.status(400).json({ error: 'action must be approved or reject' })
+      res.json(card)
+    }))
+    router.post('/manuals/:id/lastserviced', withCard(async (card, req, res) => {
+      await manuals.setLastServiced(card, (await readJson(req)).date)
       res.json(card)
     }))
     router.post('/manuals/:id/pdf', withCard(async (card, req, res) => {
@@ -722,6 +764,24 @@ module.exports = function (app) {
     return obj
   }
 
+  // Upload a PDF to Anthropic's Files API; returns the file ID.
+  async function uploadFile (buf, name) {
+    const form = new FormData()
+    form.append('file', new Blob([buf], { type: 'application/pdf' }), name)
+    const res = await fetch('https://api.anthropic.com/v1/files', {
+      method: 'POST',
+      headers: { 'x-api-key': apiKey(), 'anthropic-version': '2023-06-01' },
+      body: form
+    })
+    const text = await res.text()
+    if (!res.ok) {
+      let msg = text
+      try { msg = JSON.parse(text).error.message } catch (_) {}
+      throw new Error(`Files API ${res.status}: ${String(msg).slice(0, 200)}`)
+    }
+    return JSON.parse(text).id
+  }
+
   async function anthropic (payload) {
     const res = await fetch(ANTHROPIC_URL, {
       method: 'POST',
@@ -745,6 +805,15 @@ module.exports = function (app) {
 }
 
 function arr (v) { return Array.isArray(v) ? v : [] }
+// The tracker's tasks and the inventory, sent by the app for drafting.
+function draftContext (body) {
+  if (!body || !Array.isArray(body.tasks) || !Array.isArray(body.items)) return null
+  return {
+    tasks: body.tasks.slice(0, 2000).map(t => ({ slug: String(t.slug), name: String(t.name || ''), equipment_slug: t.equipment_slug || null, interval: t.interval || '' })),
+    items: body.items.slice(0, 2000).map(i => ({ id: String(i.id), name: String(i.name || '') })),
+    purchase_date: /^\d{4}-\d{2}-\d{2}$/.test(body.purchase_date || '') ? body.purchase_date : null
+  }
+}
 function clampInt (v, lo, hi, dflt) { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt }
 function str (v) { return typeof v === 'string' && v.trim() ? v.trim() : null }
 

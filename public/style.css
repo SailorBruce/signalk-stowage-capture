@@ -133,3 +133,11 @@ details.notes ul { margin: 6px 0 0; padding-left: 18px; }
   border-radius: 6px; white-space: pre-wrap; word-break: break-all; font-size: 13px; user-select: all; -webkit-user-select: all; flex: 1; }
 .cmdrow button { flex: none; }
 details.setup ol { padding-left: 18px; }
+
+/* Drafted tasks */
+.mcard .drafts { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+.mcard .draft { border-top: 1px solid var(--line); padding: 10px 0; }
+.mcard .draft.decided { opacity: 0.7; }
+.mcard .draft pre.desc { white-space: pre-wrap; font: inherit; font-size: 13px; margin: 6px 0 0; }
+.mcard .draft .edit .row2 { display: flex; gap: 8px; }
+.mcard .draft .edit .row2 > * { flex: 1; }

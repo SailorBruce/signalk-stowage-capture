@@ -860,6 +860,8 @@
   var STATE_TEXT = {
     searching: 'Searching',
     check: 'Check the manuals',
+    drafting: 'Drafting tasks',
+    tasks: 'Tasks to review',
     nothing: 'No manuals found',
     error: 'Problem',
     done: 'Done'
@@ -919,7 +921,7 @@
     var h = '<div class="card mcard"><div class="row"><b>' + esc(e.name) + '</b><span class="badge ' + (c.state === 'check' ? 'medium' : c.state === 'error' ? 'low' : c.state === 'done' ? 'high' : '') + '">' +
       esc(STATE_TEXT[c.state] || c.state) + '</span></div>' +
       '<div class="small muted">' + esc([e.brand, e.model].filter(Boolean).join(' ')) + (e.serial_number ? ', serial ' + esc(e.serial_number) : '') + '</div>'
-    if (c.state === 'searching') h += '<p class="small"><span class="spinner"></span> ' + esc(c.stage || 'Working') + '…</p>'
+    if (c.state === 'searching' || c.state === 'drafting') h += '<p class="small"><span class="spinner"></span> ' + esc(c.stage || 'Working') + '…</p>'
     if (c.error) h += '<div class="banner bad">' + esc(c.error) + '</div>'
     if (c.notes && c.state !== 'searching') h += '<p class="small muted">' + esc(c.notes) + '</p>'
     h += c.docs.map(function (d) {
@@ -928,16 +930,17 @@
         '<div class="small muted">' + esc(d.type) + (d.publisher ? ' · ' + esc(d.publisher) : '') + (d.manufacturer ? ' (manufacturer)' : '') +
         (d.bytes ? ' · ' + Math.max(1, Math.round(d.bytes / 1048576)) + ' MB' : '') + '</div>' +
         (d.fits ? '<div class="small muted">' + esc(d.fits) + '</div>' : '') +
-        '<div class="small">' + (d.link && d.status !== 'rejected' ? '<a href="' + esc(d.link) + '" target="_blank" rel="noopener">Open in Drive</a>' : '') +
-        (d.url ? ' · <a href="' + esc(d.url) + '" target="_blank" rel="noopener">Source</a>' : '') + '</div>' +
+        '<div class="small">' + [d.link && d.status !== 'rejected' ? '<a href="' + esc(d.link) + '" target="_blank" rel="noopener">Open in Drive</a>' : '',
+          d.url ? '<a href="' + esc(d.url) + '" target="_blank" rel="noopener">Source</a>' : ''].filter(Boolean).join(' · ') + '</div>' +
         (d.status === 'staged' ? '<p class="btns"><button class="primary" data-act="docok" data-card="' + c.id + '" data-doc="' + d.id + '">Manual looks right</button> ' +
           '<button data-act="docbad" data-card="' + c.id + '" data-doc="' + d.id + '">Wrong file</button></p>' : '') + '</div>'
     }).join('')
+    h += draftSection(c)
     if (c.rejected && c.rejected.length) {
       h += '<details class="small"><summary>' + c.rejected.length + ' candidate' + (c.rejected.length > 1 ? 's' : '') + ' skipped</summary><ul>' +
         c.rejected.map(function (r) { return '<li>' + esc(r.title || r.url) + ': ' + esc(r.reason) + (r.url ? ' (<a href="' + esc(r.url) + '" target="_blank" rel="noopener">link</a>)' : '') + '</li>' }).join('') + '</ul></details>'
     }
-    if (c.state !== 'searching') {
+    if (c.state !== 'searching' && c.state !== 'drafting') {
       h += '<div class="addpdf"><select id="pt-' + c.id + '">' + (S.manuals.types || []).map(function (t) { return '<option>' + esc(t) + '</option>' }).join('') + '</select> ' +
         '<button data-act="addpdf" data-card="' + c.id + '">Add a PDF</button></div>' +
         '<p class="small">' + (c.state === 'nothing' || c.state === 'error' ? '<button class="link" data-act="mretry" data-card="' + c.id + '">Search again</button> · ' : '') +
@@ -945,6 +948,108 @@
     }
     return h + '</div>'
   }
+
+  // ---------- drafted tasks ----------
+  function every (e) { return e ? 'Every ' + e.value + ' ' + (e.value === 1 ? e.unit.replace(/s$/, '') : e.unit) : 'No calendar interval' }
+
+  function draftSection (c) {
+    var ds = c.drafts || []
+    var pending = ds.filter(function (d) { return d.status === 'pending' })
+    var h = ''
+    var confirmed = c.docs.some(function (d) { return d.status === 'confirmed' })
+    var undecided = c.docs.some(function (d) { return d.status === 'staged' })
+    if (c.state === 'drafting') return h
+    if (ds.length || c.draftNote) {
+      h += '<div class="drafts"><b>Maintenance tasks</b>'
+      if (c.draftNote) h += '<p class="small muted">' + esc(c.draftNote) + '</p>'
+      if (pending.length) {
+        h += '<label class="f small">Last serviced (blank: first service due one interval from today)</label>' +
+          '<input type="date" data-act="lastserviced" data-card="' + c.id + '" value="' + esc(c.lastServiced || '') + '">'
+      }
+      h += ds.map(function (d) { return draftRow(c, d) }).join('')
+      var easy = pending.filter(function (d) { return !d.similar && !d.needsCalendar })
+      if (easy.length > 1) h += '<p><button class="primary" data-act="approveall" data-card="' + c.id + '">Approve all remaining (' + easy.length + ')</button></p>'
+      h += '</div>'
+    }
+    if (confirmed && !undecided && c.state !== 'tasks') {
+      h += '<p class="small"><button class="link" data-act="draftnow" data-card="' + c.id + '">' + (ds.length || c.draftNote || c.draftState === 'error' ? 'Draft again' : 'Draft maintenance tasks') + '</button></p>'
+    } else if (undecided && confirmed) {
+      h += '<p class="small muted">Drafting starts when every document above is marked right or wrong.</p>'
+    }
+    return h
+  }
+
+  function draftRow (c, d) {
+    var key = c.id + '/' + d.id
+    var ed = S.draftEdit && S.draftEdit.key === key ? S.draftEdit : null
+    var tag = d.status === 'approved' ? '<span class="badge high">Added to tracker</span>' : d.status === 'rejected' ? '<span class="badge low">Rejected</span>' : ''
+    var h = '<div class="draft' + (d.status !== 'pending' ? ' decided' : '') + '"><div><b>' + esc(d.name) + '</b> ' + tag + '</div>' +
+      '<div class="small">' + esc(every(d.every)) + (d.hours ? ' · ' + d.hours + ' h (noted in the description)' : '') + '</div>'
+    if (d.status === 'pending') {
+      if (d.needsCalendar) h += '<div class="hint"><div>Check: the manual gives only an hours interval. Edit to set a calendar interval before approving.</div></div>'
+      if (d.similar) h += '<div class="hint"><div>Check: looks like your existing task “' + esc(d.similar.name) + '”. Approving adds a second task; the existing one is not changed.</div></div>'
+    }
+    if (d.quote || d.page) h += '<div class="small muted">' + (d.docTitle ? esc(d.docTitle) : 'Manual') + (d.page ? ', p. ' + d.page : '') + (d.quote ? ': “' + esc(d.quote) + '”' : '') + '</div>'
+    if (d.parts && d.parts.length) h += '<div class="small muted">Parts: ' + d.parts.map(function (p) { return esc(p.item_name) + ' × ' + p.qty_per_service }).join(', ') + '</div>'
+    if (d.status === 'pending' && !ed) {
+      h += '<details class="small"><summary>Description</summary><pre class="desc">' + esc(d.fullDescription || d.description || '') + '</pre></details>' +
+        '<p class="btns"><button class="primary" data-act="draftok" data-card="' + c.id + '" data-draft="' + d.id + '"' + (d.needsCalendar ? ' disabled' : '') + '>Approve</button> ' +
+        '<button data-act="draftedit" data-card="' + c.id + '" data-draft="' + d.id + '">Edit</button> ' +
+        '<button data-act="draftno" data-card="' + c.id + '" data-draft="' + d.id + '">Reject</button></p>'
+    }
+    if (ed) {
+      h += '<div class="edit"><label class="f">Name</label><input data-bind="draftEdit.name" value="' + esc(ed.name) + '">' +
+        '<label class="f">Every</label><div class="row2"><input type="number" min="1" data-bind="draftEdit.value" value="' + esc(ed.value) + '">' +
+        '<select data-bind="draftEdit.unit">' + ['days', 'weeks', 'months', 'years'].map(function (u) { return '<option' + (u === ed.unit ? ' selected' : '') + '>' + u + '</option>' }).join('') + '</select></div>' +
+        '<label class="f">Description</label><textarea data-bind="draftEdit.description" rows="6">' + esc(ed.description) + '</textarea>' +
+        '<p class="btns"><button class="primary" data-act="drafteditok">Save and approve</button> <button data-act="drafteditcancel">Cancel</button></p></div>'
+    }
+    return h + '</div>'
+  }
+
+  // What drafting needs from the tracker and the inventory, which only the
+  // app (with your session) can read.
+  function draftCtx (card) {
+    var eq = eqBySlug(card.equipment.slug) || {}
+    return {
+      tasks: (S.tasks || []).map(function (t) {
+        return { slug: t.slug, name: t.name, equipment_slug: t.equipment_slug || null, interval: t.time_interval ? t.time_interval + ' ' + t.time_interval_unit : '' }
+      }),
+      items: (S.items || []).map(function (i) { return { id: i.id, name: i.name } }),
+      purchase_date: eq.purchase_date || null
+    }
+  }
+  var VND = { contentType: 'application/vnd.stowage-capture+json' }
+
+  // Create the task in the tracker (never with a slug, so the tracker picks a
+  // unique one and nothing existing can be overwritten), then record it on the card.
+  function approveDraft (card, d, edits) {
+    edits = edits || {}
+    var ev = edits.every || d.every
+    if (!ev) return Promise.reject(new Error('Set a calendar interval first'))
+    var eq = eqBySlug(card.equipment.slug)
+    var find = eq ? Promise.resolve(eq) : refreshInventory().then(function () { return eqBySlug(card.equipment.slug) })
+    return find.then(function (eq) {
+      if (!eq) throw new Error('“' + card.equipment.name + '” is no longer in the tracker, so the task can’t be linked to it')
+      var body = {
+        name: edits.name || d.name,
+        description: edits.description || d.fullDescription || d.description || null,
+        equipment_id: eq.id,
+        is_recurring: true,
+        time_interval: ev.value,
+        time_interval_unit: ev.unit,
+        last_maintenance: card.lastServiced || today()
+      }
+      if (d.parts && d.parts.length) body.consumables = d.parts
+      return api('POST', TRACKER + '/tasks', body)
+    }).then(function (task) {
+      if (S.tasks) S.tasks.push(task)
+      return api('POST', CAPTURE + '/manuals/' + encodeURIComponent(card.id) + '/drafts/' + encodeURIComponent(d.id) + '/approved',
+        { taskSlug: task.slug, name: edits.name, every: edits.every, description: edits.description }, VND)
+    })
+  }
+  function cardById (id) { return ((S.manuals && S.manuals.cards) || []).filter(function (c) { return c.id === id })[0] }
+  function draftById (c, id) { return (c.drafts || []).filter(function (d) { return d.id === id })[0] }
 
   var manualsTimer = null
   function loadManuals () {
@@ -959,7 +1064,7 @@
   function pollManuals () {
     clearTimeout(manualsTimer)
     var M = S.manuals
-    var busy = M && (M.cards.some(function (c) { return c.state === 'searching' }) || S.driveFinishing)
+    var busy = M && (M.cards.some(function (c) { return c.state === 'searching' || c.state === 'drafting' }) || S.driveFinishing)
     if (S.step !== 'manuals' || !busy) return
     manualsTimer = setTimeout(function () {
       if (S.step !== 'manuals') return
@@ -972,10 +1077,10 @@
     }, 4000)
   }
   function isTyping () { var a = document.activeElement; return a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') }
-  function cardAction (el, path, method) {
+  function cardAction (el, path, method, body) {
     var id = el.getAttribute('data-card')
     el.disabled = true
-    return api(method || 'POST', CAPTURE + '/manuals/' + encodeURIComponent(id) + path).then(function () {
+    return api(method || 'POST', CAPTURE + '/manuals/' + encodeURIComponent(id) + path, body, body ? VND : undefined).then(function () {
       return loadManuals()
     }).catch(function (e) { toast(e.message) }).then(function () { rerender(); pollManuals() })
   }
@@ -1131,6 +1236,9 @@
       S.eqForm.mode = t.value
       if (t.value === 'update') setDefaultTicks()
       rerender()
+    } else if (act === 'lastserviced') {
+      api('POST', CAPTURE + '/manuals/' + encodeURIComponent(t.getAttribute('data-card')) + '/lastserviced', { date: t.value }, VND)
+        .then(loadManuals, function (e) { toast(e.message) })
     } else if (act === 'findmanuals') {
       S.eqForm.findManuals = t.checked
     } else if (act === 'eqtick') {
@@ -1264,8 +1372,52 @@
       if (!window.confirm('Disconnect Google Drive? Files already in Drive stay there.')) return
       api('POST', CAPTURE + '/drive/disconnect').then(loadManuals).then(rerender)
     },
-    docok: function (el) { cardAction(el, '/docs/' + encodeURIComponent(el.getAttribute('data-doc')) + '/confirm') },
-    docbad: function (el) { cardAction(el, '/docs/' + encodeURIComponent(el.getAttribute('data-doc')) + '/reject') },
+    docok: function (el) {
+      var c = cardById(el.getAttribute('data-card')); el.disabled = true
+      refreshInventory().then(function () { cardAction(el, '/docs/' + encodeURIComponent(el.getAttribute('data-doc')) + '/confirm', 'POST', draftCtx(c)) })
+    },
+    docbad: function (el) {
+      var c = cardById(el.getAttribute('data-card')); el.disabled = true
+      refreshInventory().then(function () { cardAction(el, '/docs/' + encodeURIComponent(el.getAttribute('data-doc')) + '/reject', 'POST', draftCtx(c)) })
+    },
+    draftnow: function (el) {
+      var c = cardById(el.getAttribute('data-card')); el.disabled = true
+      refreshInventory().then(function () { cardAction(el, '/draft', 'POST', draftCtx(c)) })
+    },
+    draftok: function (el) {
+      var c = cardById(el.getAttribute('data-card')); var d = draftById(c, el.getAttribute('data-draft'))
+      el.disabled = true
+      approveDraft(c, d).then(function () { toast('Added “' + d.name + '” to the tracker') }, function (e) { toast(e.message) })
+        .then(loadManuals).then(function () { rerender(); pollManuals() })
+    },
+    draftno: function (el) { cardAction(el, '/drafts/' + encodeURIComponent(el.getAttribute('data-draft')) + '/reject', 'POST', {}) },
+    draftedit: function (el) {
+      var c = cardById(el.getAttribute('data-card')); var d = draftById(c, el.getAttribute('data-draft'))
+      S.draftEdit = { key: c.id + '/' + d.id, card: c.id, draft: d.id, name: d.name, value: d.every ? d.every.value : '', unit: d.every ? d.every.unit : 'months', description: d.fullDescription || d.description || '' }
+      rerender()
+    },
+    drafteditcancel: function () { S.draftEdit = null; rerender() },
+    drafteditok: function (el) {
+      var ed = S.draftEdit; var c = cardById(ed.card); var d = draftById(c, ed.draft)
+      var v = parseInt(ed.value, 10)
+      if (!ed.name.trim()) return toast('Give the task a name')
+      if (!(v >= 1)) return toast('Set how often, in ' + ed.unit)
+      el.disabled = true
+      approveDraft(c, d, { name: ed.name.trim(), every: { value: v, unit: ed.unit }, description: ed.description.replace(/[[\]]/g, '') }).then(function () {
+        S.draftEdit = null; toast('Added “' + ed.name.trim() + '” to the tracker')
+      }, function (e) { el.disabled = false; toast(e.message) }).then(loadManuals).then(function () { rerender(); pollManuals() })
+    },
+    approveall: function (el) {
+      var c = cardById(el.getAttribute('data-card'))
+      var list = (c.drafts || []).filter(function (d) { return d.status === 'pending' && !d.similar && !d.needsCalendar })
+      el.disabled = true
+      var n = 0
+      list.reduce(function (p, d) {
+        return p.then(function () { return approveDraft(c, d).then(function () { n++ }) })
+      }, Promise.resolve()).then(function () { toast('Added ' + n + ' task' + (n === 1 ? '' : 's') + ' to the tracker') },
+        function (e) { toast('Stopped after ' + n + ': ' + e.message) })
+        .then(loadManuals).then(function () { rerender(); pollManuals() })
+    },
     mretry: function (el) { cardAction(el, '/retry') },
     mdismiss: function (el) {
       if (!window.confirm('Remove this card? Files already in Drive stay there.')) return

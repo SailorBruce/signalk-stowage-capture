@@ -16,7 +16,7 @@
  *  - Reports a clear error when rclone's sign-in port (53682) is already in use.
  *  - The signed-in account is read from Drive's "about" call, which works with
  *    the drive.file permission, instead of Google's userinfo endpoint.
- *  - Added: creating the staging folder, uploading, looking up file IDs and
+ *  - Added: creating the staging folder, uploading, downloading, looking up file IDs and
  *    moving files to the trash, all with rclone, serialised one at a time.
  *  - Added: saving a token produced by `rclone authorize` on another computer
  *    (rclone's own method for machines without a browser), so the sign-in
@@ -271,6 +271,20 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
     } catch (_) { return false }
   }
 
+  // Download a file shank filed earlier. By Drive ID first, which still works
+  // after Bruce moves it out of the staging folder; by path as a fallback.
+  async function download (doc, localPath) {
+    if (!connected()) throw new Error('Google Drive is not connected')
+    if (doc.driveId) {
+      try {
+        await rclone(['backend', 'copyid', `${REMOTE}:`, doc.driveId, localPath])
+        return
+      } catch (e) { log(`copyid failed (${e.message}); trying the staging path`) }
+    }
+    const s = readState()
+    await rclone(['copyto', `${REMOTE}:${s.folderName || folderName()}/${doc.remotePath}`, localPath])
+  }
+
   // rclone's Drive backend moves deleted files to the trash by default.
   async function trash (relPath) {
     const s = readState()
@@ -296,7 +310,7 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
     try { await writeState(s) } catch (_) {}
   }
 
-  return { status, startAuthorize, saveToken, keepAlive, cancelAuthorize, forwardCallback, disconnect, upload, exists, trash, connected, setupFolder }
+  return { status, startAuthorize, saveToken, keepAlive, download, cancelAuthorize, forwardCallback, disconnect, upload, exists, trash, connected, setupFolder }
 }
 
 // GET without following redirects; returns status and Location header.

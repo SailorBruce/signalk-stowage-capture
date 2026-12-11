@@ -5,7 +5,8 @@
  * shank downloads each candidate itself, keeps only real PDFs, and files them
  * in the Drive staging folder. Bruce then marks each document "Manual looks
  * right" or "Wrong file" (which moves shank's copy to the Drive trash).
- * Drafting maintenance tasks from confirmed manuals comes in a later build.
+ * When every document is decided and at least one is confirmed, drafting
+ * starts (see drafts.js); the drafts wait on the card for approval.
  *
  * Cards live in pending-equipment.json in the plugin's data folder, written to
  * a temporary file and renamed so a crash can't leave it half-written.
@@ -21,7 +22,7 @@ const DOC_TYPES = ['owner\'s manual', 'operator\'s manual', 'installation manual
 const MAX_PDF_BYTES = 150 * 1024 * 1024
 const KEEP_DAYS = 30
 
-function createManuals ({ dataDir, drive, anthropic, searchModel, maxDocs, maxSearches, vessel, log, error }) {
+function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDocs, maxSearches, vessel, log, error }) {
   const file = path.join(dataDir, 'pending-equipment.json')
   const tmpDir = path.join(dataDir, 'tmp')
   let cards = load()
@@ -31,7 +32,10 @@ function createManuals ({ dataDir, drive, anthropic, searchModel, maxDocs, maxSe
     let list = []
     try { list = JSON.parse(fs.readFileSync(file, 'utf8')).cards || [] } catch (_) {}
     // A search that was running when Signal K stopped won't finish by itself.
-    list.forEach(c => { if (c.state === 'searching') { c.state = 'error'; c.error = 'The search was interrupted (Signal K restarted). Search again.' } })
+    list.forEach(c => {
+      if (c.state === 'searching') { c.state = 'error'; c.error = 'The search was interrupted (Signal K restarted). Search again.' }
+      if (c.draftState === 'drafting') { c.draftState = 'error'; c.draftError = 'Drafting was interrupted (Signal K restarted). Draft again.'; settle(c) }
+    })
     const cutoff = Date.now() - KEEP_DAYS * 86400000
     return list.filter(c => !(c.state === 'done' && Date.parse(c.updated) < cutoff))
   }
@@ -52,13 +56,25 @@ function createManuals ({ dataDir, drive, anthropic, searchModel, maxDocs, maxSe
   function list () { return cards }
   function get (id) { return cards.find(c => c.id === id) }
 
-  // A card is "done" once every document has been confirmed or rejected and
-  // nothing is still running. (Drafting will extend this.)
+  // Where a card stands: documents to check, drafting, tasks to review, or done.
   function settle (card) {
     if (card.state === 'searching') return
-    const open = card.docs.filter(d => d.status === 'staged')
-    if (card.docs.length && !open.length) card.state = 'done'
-    else if (card.docs.length) card.state = 'check'
+    if (card.docs.some(d => d.status === 'staged')) { card.state = 'check'; return }
+    if (card.draftState === 'drafting') { card.state = 'drafting'; return }
+    if ((card.drafts || []).some(d => d.status === 'pending')) { card.state = 'tasks'; return }
+    if (card.draftState === 'error') { card.state = 'error'; card.error = card.draftError; return }
+    if (card.docs.length) card.state = 'done'
+  }
+  function readyToDraft (card) {
+    return card.draftState !== 'drafting' && !card.docs.some(d => d.status === 'staged') && card.docs.some(d => d.status === 'confirmed')
+  }
+  function startDraft (card, ctx) {
+    if (!readyToDraft(card)) return false
+    card.error = null
+    card.draftState = 'drafting'; settle(card); touch(card)
+    drafts.draft(card, ctx, () => { settle(card); return touch(card) })
+      .catch(e => { card.draftState = 'error'; card.draftError = e.message; settle(card); touch(card) })
+    return true
   }
 
   function start (equipment) {
@@ -235,12 +251,15 @@ function createManuals ({ dataDir, drive, anthropic, searchModel, maxDocs, maxSe
 
   // ----- actions from the Review screen -----
 
-  async function confirmDoc (card, doc) {
+  // Deciding the last document starts drafting automatically when ctx (the
+  // tracker's tasks and the inventory, from the app) is given.
+  async function confirmDoc (card, doc, ctx) {
     doc.status = 'confirmed'; doc.decided = new Date().toISOString()
     settle(card); await touch(card)
+    if (ctx) startDraft(card, ctx)
   }
 
-  async function rejectDoc (card, doc) {
+  async function rejectDoc (card, doc, ctx) {
     if (doc.remotePath) {
       try { await drive.trash(doc.remotePath) } catch (e) {
         // Already moved or deleted in Drive: nothing left to trash.
@@ -249,6 +268,25 @@ function createManuals ({ dataDir, drive, anthropic, searchModel, maxDocs, maxSe
     }
     doc.status = 'rejected'; doc.decided = new Date().toISOString()
     settle(card); await touch(card)
+    if (ctx) startDraft(card, ctx)
+  }
+
+  // ----- draft decisions (the app creates the task in the tracker first) -----
+
+  async function draftApproved (card, d, { taskSlug, name, every, description }) {
+    d.status = 'approved'; d.taskSlug = taskSlug || null; d.decided = new Date().toISOString()
+    if (name) d.name = name
+    if (every) d.every = every
+    if (description) d.fullDescription = description
+    settle(card); await touch(card)
+  }
+  async function draftRejected (card, d) {
+    d.status = 'rejected'; d.decided = new Date().toISOString()
+    settle(card); await touch(card)
+  }
+  async function setLastServiced (card, date) {
+    card.lastServiced = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : null
+    await touch(card)
   }
 
   // A PDF Bruce adds himself (from the phone), filed the same way.
@@ -303,7 +341,7 @@ function createManuals ({ dataDir, drive, anthropic, searchModel, maxDocs, maxSe
     return (folder ? `${safe(folder)}/` : '') + `${clean} ${Date.now()}.pdf`
   }
 
-  return { list, get, start, retry, confirmDoc, rejectDoc, addPdf, dismiss, DOC_TYPES }
+  return { list, get, start, retry, confirmDoc, rejectDoc, addPdf, dismiss, startDraft, readyToDraft, draftApproved, draftRejected, setLastServiced, settle, DOC_TYPES }
 }
 
 function baseName (e) {
