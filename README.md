@@ -38,9 +38,18 @@ Cards are kept in `pending-equipment.json` in the plugin's data folder; a finish
 
 ### Connecting Google Drive
 
-Manuals are filed with [rclone](https://rclone.org) on the server, which must be installed there. Connect once, from **Review manuals**:
+Manuals are filed with [rclone](https://rclone.org) on the server, which must be installed there.
 
-1. On a computer with a browser and rclone (for example `brew install rclone` on a Mac), run `rclone authorize drive --drive-scope drive.file`.
+**First, a Google sign-in client of your own.** rclone's shared Google client is rate-limited ("This app has reached its sign-in rate limit") and is being retired during 2026, so the plugin uses your own:
+
+1. In the Google Cloud console, in a project of yours, enable the **Google Drive API**.
+2. Set the OAuth consent screen's user type to **Internal** (Google Workspace), or External and published.
+3. Create an OAuth client of type **Desktop app**.
+4. Paste its client ID and secret into the plugin settings (**Google OAuth client ID** and **secret**).
+
+**Then connect once**, from **Review manuals**:
+
+1. On a computer with a browser and rclone (for example `brew install rclone` on a Mac), run the command the app shows. It asks for the client secret at a hidden prompt, so the secret isn't shown or saved in shell history, then runs `rclone authorize drive <client id> "$CS" --drive-scope drive.file`.
 2. Sign in with the Google account that should own the files and allow access.
 3. Paste what rclone prints between `--->` and `<---End paste` (or all of its output) into the app and tap **Connect**.
 
@@ -50,7 +59,7 @@ The plugin saves the token and creates the staging folder (default `advanced-mai
 
 Once connected, the port isn't used again. The connection lasts until you disconnect or revoke it; because Google retires a sign-in that goes unused for about six months, the plugin touches the folder if nothing has used the connection for a week.
 
-rclone signs in with its own Google credentials and the `drive.file` permission, so the server can only see files and folders it created. The token is saved in `rclone.conf` in the plugin's data folder (mode 600).
+rclone uses the `drive.file` permission, so the server can only see files and folders it created. The token, with your client ID and secret (needed to refresh it), is saved in `rclone.conf` in the plugin's data folder (mode 600).
 
 The sign-in code is adapted from [signalk-backup-server](https://github.com/dirkwa/signalk-backup-server) 0.7.1, Apache License 2.0; see `plugin/drive.js` and `LICENSE-signalk-backup-server`.
 

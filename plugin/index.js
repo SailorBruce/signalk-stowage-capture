@@ -78,6 +78,15 @@ module.exports = function (app) {
         default: 5,
         description: 'Each web search is billed by Anthropic in addition to the tokens.'
       },
+      googleClientId: {
+        type: 'string',
+        title: 'Google OAuth client ID',
+        description: 'From your own Google Cloud project (APIs & Services, Credentials, an OAuth client of type Desktop app). rclone\'s shared client is rate-limited and being retired, so this is needed to connect Drive.'
+      },
+      googleClientSecret: {
+        type: 'string',
+        title: 'Google OAuth client secret'
+      },
       rclonePath: {
         type: 'string',
         title: 'rclone command',
@@ -106,7 +115,7 @@ module.exports = function (app) {
   }
 
   // Mask the key in the Signal K admin UI.
-  plugin.uiSchema = { anthropicApiKey: { 'ui:widget': 'password' } }
+  plugin.uiSchema = { anthropicApiKey: { 'ui:widget': 'password' }, googleClientSecret: { 'ui:widget': 'password' } }
 
   plugin.start = function (opts) {
     options = opts || {}
@@ -116,7 +125,9 @@ module.exports = function (app) {
       log: m => app.debug(m),
       error: m => app.error(m),
       rclonePath: () => (options.rclonePath || 'rclone').trim(),
-      folderName: () => (options.stagingFolder || DEFAULT_STAGING).trim()
+      folderName: () => (options.stagingFolder || DEFAULT_STAGING).trim(),
+      clientId: () => (options.googleClientId || '').trim(),
+      clientSecret: () => (options.googleClientSecret || '').trim()
     })
     manuals = createManuals({
       dataDir,
@@ -469,7 +480,7 @@ module.exports = function (app) {
   const PLATE_GUIDE = 'Serial numbers are usually labelled S/N, SN, Ser. No., Serial No. or No., and may be stamped or engraved into metal, ' +
     'printed on a separate sticker, or handwritten. Model may be labelled Model, Mod., Type or P/N. Copy characters exactly; ' +
     'do not "correct" them. Watch for look-alike characters (1, I and l; 0 and O; 5 and S; 8 and B; 2 and Z): serial numbers often mix ' +
-    'letters and digits, so report what is printed, and name any character you are unsure of in notes_for_user.'
+    'letters and digits, so report what is printed, and add a "verify" check naming any character you are unsure of.'
 
   // Fields read from the plate itself. plate_text comes first so the model
   // transcribes everything before choosing values from it.
@@ -484,6 +495,26 @@ module.exports = function (app) {
   }
   const PLATE_KEYS = Object.keys(PLATE_PROPS)
 
+  // Short, field-specific checks instead of one paragraph of notes, so the app
+  // can show a small hint next to the field that needs looking at.
+  const CHECK_FIELDS = ['name', 'brand', 'model', 'serial_number', 'part_number', 'purchase_date', 'description', 'other']
+  const CHECKS_PROP = {
+    type: 'array',
+    description: 'Things for the owner to know, at most 4, each one short sentence (under 20 words), no repeats. ' +
+      'action "verify" only when the owner should look at the unit to confirm a value (e.g. an ambiguous character in the serial number); ' +
+      '"info" for context that needs no action (e.g. where a value was read, or that a date\'s day was assumed). Leave empty if nothing needs saying.',
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['field', 'action', 'note'],
+      properties: {
+        field: { type: 'string', enum: CHECK_FIELDS },
+        action: { type: 'string', enum: ['verify', 'info'] },
+        note: { type: 'string' }
+      }
+    }
+  }
+
   // Structured-outputs schema: every property is listed in `required` and
   // optional values are nullable, as the API's strict schema mode expects.
   const EQUIPMENT_SCHEMA = {
@@ -491,7 +522,7 @@ module.exports = function (app) {
     additionalProperties: false,
     required: PLATE_KEYS.concat(['plate_views',
       'name', 'description', 'purchase_date', 'existing_tags', 'new_tags', 'match_equipment_slug',
-      'match_reason', 'spare_item_id', 'confidence', 'notes_for_user']),
+      'match_reason', 'spare_item_id', 'confidence', 'checks']),
     properties: Object.assign({}, PLATE_PROPS, {
       plate_views: {
         type: 'array',
@@ -513,22 +544,22 @@ module.exports = function (app) {
       name: { type: 'string', description: 'Short equipment name in the style of the existing list, e.g. "Water heater" or "Bilge pump, aft".' },
       description: { type: ['string', 'null'], description: 'One or two sentences: what it is and which system aboard it belongs to.' },
       purchase_date: { type: ['string', 'null'], description: 'Install or purchase date as YYYY-MM-DD, from the owner\'s note or from a date written or marked on the unit itself ' +
-        '(e.g. "Installed June \'25" gives 2025-06-01). Use the 1st when only the month is given and say so in notes_for_user. null if neither gives one.' },
+        '(e.g. "Installed June \'25" gives 2025-06-01). Use the 1st when only the month is given and add an "info" check saying so. null if neither gives one.' },
       existing_tags: { type: 'array', items: { type: 'string' }, description: 'Tags copied exactly from the provided tag list that fit.' },
       new_tags: { type: 'array', items: { type: 'string' }, description: 'At most 2 new tags, only if nothing existing fits.' },
       match_equipment_slug: { type: ['string', 'null'], description: 'slug of an existing equipment record that is this same unit or model (same brand and model). null if none.' },
       match_reason: NULLABLE_STRING,
       spare_item_id: { type: ['string', 'null'], description: 'id of an existing inventory item that is this same product, if one exists. null if none.' },
       confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-      notes_for_user: { type: ['string', 'null'], description: 'Anything to double-check, e.g. "last two digits of the serial number are worn".' }
+      checks: CHECKS_PROP
     })
   }
 
   const PLATE_SCHEMA = {
     type: 'object',
     additionalProperties: false,
-    required: PLATE_KEYS.concat(['notes_for_user']),
-    properties: Object.assign({}, PLATE_PROPS, { notes_for_user: NULLABLE_STRING })
+    required: PLATE_KEYS.concat(['checks']),
+    properties: Object.assign({}, PLATE_PROPS, { checks: CHECKS_PROP })
   }
 
   async function identifyEquipment ({ images, hint, equipment, tags, items, roles }) {
@@ -587,7 +618,7 @@ module.exports = function (app) {
     const t0 = Date.now()
     const r = await claudeJson({ content, schema: PLATE_SCHEMA, maxTokens: 2000, model: equipmentModel() })
     const out = plateFields(r)
-    out.notes_for_user = str(r.notes_for_user)
+    out.checks = cleanChecks(r.checks)
     out.elapsed_ms = Date.now() - t0
     app.debug(`read-plate: ${equipmentModel()} in ${out.elapsed_ms} ms`)
     return out
@@ -635,8 +666,17 @@ module.exports = function (app) {
       match_reason: str(r.match_reason),
       spare_item_id: itemSet.has(String(r.spare_item_id)) ? String(r.spare_item_id) : null,
       confidence: ['high', 'medium', 'low'].includes(r.confidence) ? r.confidence : 'low',
-      notes_for_user: str(r.notes_for_user)
+      checks: cleanChecks(r.checks)
     })
+  }
+
+  function cleanChecks (list) {
+    const seen = new Set()
+    return arr(list).filter(c => c && typeof c.note === 'string' && c.note.trim()).map(c => ({
+      field: CHECK_FIELDS.includes(c.field) ? c.field : 'other',
+      action: c.action === 'verify' ? 'verify' : 'info',
+      note: c.note.trim().slice(0, 200)
+    })).filter(c => { const k = c.field + '|' + c.note.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true }).slice(0, 6)
   }
 
   function imageBlocks (images) {

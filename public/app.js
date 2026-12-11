@@ -147,11 +147,38 @@
       loadTasks(),
       loadEquipment()
     ]).then(function (r) {
+      S._lastRefresh = Date.now()
       S.status = r[0]; S.locations = r[1] || []; S.categories = r[2] || []; S.items = r[3] || []; S.tasks = r[4]
       S.equipment = r[5]
       indexLocations()
     })
   }
+
+  // Reload what a capture depends on. Locations can be moved, renamed or
+  // deleted, and quantities change, in Stowage Management while this app sits
+  // open on the phone. Each list keeps its last copy if its reload fails.
+  function refreshInventory () {
+    S._lastRefresh = Date.now()
+    function keep (p, set) { return p.then(function (v) { if (v) set(v) }, function () {}) }
+    return Promise.all([
+      keep(api('GET', STOWAGE + '/locations'), function (v) { if (Array.isArray(v)) S.locations = v }),
+      keep(api('GET', STOWAGE + '/categories'), function (v) { if (Array.isArray(v)) S.categories = v }),
+      keep(api('GET', STOWAGE + '/items'), function (v) { if (Array.isArray(v)) S.items = v }),
+      keep(loadTasks(), function (v) { S.tasks = v }),
+      keep(loadEquipment(), function (v) { S.equipment = v })
+    ]).then(function () {
+      indexLocations()
+      if (S.locId && !S._locById[S.locId]) S.locId = null // the picked location was deleted
+    })
+  }
+
+  // Coming back to the app after a while (it is often left open on the phone):
+  // refresh in the background, and redraw only on screens nothing is typed on.
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible' || !S.locations) return
+    if (Date.now() - (S._lastRefresh || 0) < 2 * 60 * 1000) return
+    refreshInventory().then(function () { if (S.step === 'capture' || S.step === 'location') rerender() })
+  })
 
   function equipmentTags () {
     var seen = {}; var out = []
@@ -206,7 +233,10 @@
     return new Blob([arr], { type: mime })
   }
   function addFiles (files) {
-    var list = Array.prototype.slice.call(files || [], 0, MAX_PHOTOS - S.photos.length)
+    var all = Array.prototype.slice.call(files || [])
+    var room = MAX_PHOTOS - S.photos.length
+    var list = all.slice(0, room)
+    if (all.length > room) toast('Added ' + room + ' of ' + all.length + ': ' + MAX_PHOTOS + ' photos is the most per capture')
     if (!list.length) return
     S.busy = true; render()
     var chain = Promise.resolve()
@@ -474,7 +504,7 @@
       h += '<label class="f" for="hint">Anything to add? (optional)</label>' +
         '<input id="hint" data-bind="hint" value="' + esc(S.hint) + '" placeholder="' +
         (eq ? 'e.g. installed 2024, aft head' : 'e.g. box of 3, bought May 2026, expires 2028') + '">'
-      h += '<input class="hidden-input" id="cam" type="file" accept="image/*" capture="environment" data-file>' +
+      h += '<input class="hidden-input" id="cam" type="file" accept="image/*" capture="environment" multiple data-file>' +
         '<input class="hidden-input" id="lib" type="file" accept="image/*" multiple data-file>'
       if (S.status && S.status.version) h += '<p class="small muted center version">Stowage Capture v' + esc(S.status.version) + '</p>'
       h += eq
@@ -496,15 +526,19 @@
       var h = '<h2>Confirm equipment</h2>'
       if (S.ai.state === 'error') h += '<div class="banner bad">Couldn’t read the nameplate automatically: ' + esc(S.ai.error) + '</div>'
       if (r.confidence) h += '<p><span class="badge ' + r.confidence + '">' + r.confidence + ' confidence</span></p>'
-      if (r.notes_for_user) h += '<div class="banner warn">⚠️ ' + esc(r.notes_for_user) + '</div>'
-      var SERIAL_MSG = {
-        partly_legible: 'The serial number is only partly legible.',
-        not_on_plate: 'No serial number was found on the nameplate.',
-        no_nameplate_visible: 'No nameplate was visible in the photos.'
+      var checks = r.checks || []
+      var infos = checks.filter(function (c) { return c.action !== 'verify' })
+      // Verify checks for a field that isn't on screen go in a short list here;
+      // the rest appear under their field.
+      var shown = {}; EQ_FIELDS.forEach(function (fd) { shown[fd.key] = 1 })
+      var loose = checks.filter(function (c) { return c.action === 'verify' && !shown[c.field] })
+      if (loose.length) h += '<div class="checklist"><b>To check on the unit</b><ul>' + loose.map(function (c) { return '<li>' + esc(c.note) + '</li>' }).join('') + '</ul></div>'
+      if (S.ai.state === 'done' && r.serial_status === 'no_nameplate_visible') {
+        h += '<div class="checklist">No nameplate was visible in the photos. <button class="link" data-act="retakeplate">Add a nameplate close-up</button></div>'
       }
-      if (S.ai.state === 'done' && SERIAL_MSG[r.serial_status]) {
-        h += '<div class="banner warn">' + esc(SERIAL_MSG[r.serial_status]) +
-          (r.serial_status !== 'not_on_plate' ? ' <button class="link" data-act="retakeplate">Retake the nameplate close-up</button>' : '') + '</div>'
+      if (infos.length) {
+        h += '<details class="notes small"><summary>Notes from Claude (' + infos.length + ')</summary><ul>' +
+          infos.map(function (c) { return '<li>' + esc(c.note) + '</li>' }).join('') + '</ul></details>'
       }
       if (r.plate_text) {
         h += '<details class="card plate"><summary>What Claude read on the plate' + (r.closeup === 'used' ? ' (close-up' + (r.closeup_views > 1 ? ' of ' + r.closeup_views + ' views' : '') + ')' : '') + readTimes(r) + '</summary><pre>' + esc(r.plate_text) + '</pre></details>'
@@ -535,7 +569,7 @@
         h += changes.map(function (c) {
           return '<label class="task"><input type="checkbox" data-act="eqtick" data-k="' + c.key + '" ' + (c.on ? 'checked' : '') + '>' +
             '<div class="nm"><b>' + esc(c.label) + '</b><div class="why">' +
-            (c.key === 'description' && c.from ? 'Add after the existing text: ' + esc(c.added) : (c.from ? esc(c.from) + ' → ' : 'Fill in: ') + esc(c.to)) + '</div></div></label>'
+            (c.key === 'description' && c.from ? 'Add after the existing text: ' + esc(c.added) : (c.from ? esc(c.from) + ' → ' : 'Fill in: ') + esc(c.to)) + '</div>' + fieldHints(c.key, r) + '</div></label>'
         }).join('')
         h += '<p class="small muted">Ticked changes are saved. Blank fields start ticked; anything that would change starts unticked. A new description is added after the existing one.</p></div>'
       } else {
@@ -544,7 +578,7 @@
           var attr = 'data-bind="eqForm.values.' + fd.key + '"'
           return '<label class="f">' + esc(fd.label) + '</label>' + (fd.area
             ? '<textarea ' + attr + '>' + esc(v) + '</textarea>'
-            : '<input ' + (fd.type ? 'type="' + fd.type + '" ' : 'autocapitalize="off" ') + attr + ' value="' + esc(v) + '">')
+            : '<input ' + (fd.type ? 'type="' + fd.type + '" ' : 'autocapitalize="off" ') + attr + ' value="' + esc(v) + '">') + fieldHints(fd.key, r)
         }).join('') +
           '<p class="small muted">Put where it is fitted and key part numbers in the description; the tracker has no location field.</p></div>'
       }
@@ -783,11 +817,38 @@
   function mergePlate (r, close) {
     PLATE_KEYS.forEach(function (k) { if (close[k]) r[k] = close[k] })
     if (close.serial_number || !r.serial_number) r.serial_status = close.serial_status
-    if (close.notes_for_user) r.notes_for_user = [r.notes_for_user, close.notes_for_user].filter(Boolean).join(' ')
+    // The close-up is the better read of the plate: its checks replace the
+    // first read's checks on any plate field the close-up filled in.
+    var replaced = {}
+    PLATE_KEYS.forEach(function (k) { if (close[k]) replaced[k] = 1 })
+    r.checks = (r.checks || []).filter(function (c) { return !replaced[c.field] }).concat(close.checks || [])
     r.closeup = 'used'
     r.closeup_views = (r.plate_views || []).length
     r.closeup_ms = close.elapsed_ms
     return r
+  }
+
+  // Small, calm hints under a field: Claude's "verify" checks for it, and for
+  // the serial number, a note when it couldn't be read in full.
+  function fieldHints (key, r) {
+    var out = (r.checks || []).filter(function (c) { return c.action === 'verify' && c.field === key }).map(function (c) { return esc(c.note) })
+    if (key === 'serial_number' && S.ai.state === 'done') {
+      if (r.serial_status === 'partly_legible') out.push('Only partly legible. <button class="link" data-act="retakeplate">Retake the nameplate close-up</button>')
+      if (r.serial_status === 'not_on_plate') out.push('No serial number on the plate.')
+    }
+    return out.length ? '<div class="hint">' + out.map(function (t) { return '<div>Check: ' + t + '</div>' }).join('') + '</div>' : ''
+  }
+
+  // Copy to the clipboard. The page is served over plain http from shank, where
+  // the modern clipboard API is not allowed, so fall back to a hidden textarea.
+  function copyText (t) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t)
+    var ta = document.createElement('textarea')
+    ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.opacity = '0'
+    document.body.appendChild(ta); ta.select()
+    var ok = false; try { ok = document.execCommand('copy') } catch (_) {}
+    document.body.removeChild(ta)
+    return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'))
   }
 
   function readTimes (r) {
@@ -826,13 +887,26 @@
       if (a.state === 'failed') h += '<div class="banner bad">' + esc(a.error || 'Sign-in failed') + '</div>'
       if (S.driveBusy) h += '<p class="small muted"><span class="spinner"></span> ' + esc(S.driveBusy) + '</p>'
       else {
-        h += '<div class="small muted">Not connected. Manuals are filed in Drive, so connect it once. This is done on your Mac, so nothing on the boat needs stopping.</div>' +
-          '<ol class="small"><li>On the Mac, in Terminal, run:<pre class="cmd">rclone authorize drive --drive-scope drive.file</pre></li>' +
-          '<li>The browser opens Google’s sign-in. Sign in as the automation account (notifications@) and click <b>Allow</b>.</li>' +
-          '<li>Terminal prints a block of text between <code>---&gt;</code> and <code>&lt;---End paste</code>. Copy it (or everything Terminal printed) and paste it here:</li></ol>' +
-          '<textarea data-bind="driveToken" placeholder="{&quot;access_token&quot;:…}">' + esc(S.driveToken || '') + '</textarea>' +
-          '<p><button class="primary" data-act="drivetoken">Connect</button></p>' +
-          '<p class="small"><button class="link" data-act="driveconnect">Sign in on shank instead</button> <span class="muted">(needs port 53682 free on shank)</span></p>'
+        if (!d.clientConfigured) {
+          h += '<div class="small muted">Not connected. Connecting needs a Google sign-in client of your own (one-time setup), because rclone’s shared one is rate-limited and being retired.</div>' +
+            '<details class="small setup" open><summary>Set up the Google client</summary><ol>' +
+            '<li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud console</a>, open your project (toodle-oo-automation).</li>' +
+            '<li>APIs &amp; Services → Library: enable the <b>Google Drive API</b>.</li>' +
+            '<li>Google Auth Platform → Audience (or OAuth consent screen): user type <b>Internal</b>. Give it a name, such as “shank manuals”.</li>' +
+            '<li>Clients (or Credentials) → Create client → type <b>Desktop app</b>. Copy the client ID and the client secret.</li>' +
+            '<li>Signal K admin → Server → Plugin Config → Stowage Capture: paste them into <b>Google OAuth client ID</b> and <b>secret</b>, and Submit.</li>' +
+            '<li>Come back here and tap Refresh.</li></ol></details>'
+        } else {
+          var cmd = 'read -s -p "Client secret: " CS; echo; rclone authorize drive "' + d.clientId + '" "$CS" --drive-scope drive.file; unset CS'
+          h += '<div class="small muted">Not connected. Connect it once, from your Mac, so nothing on the boat needs stopping.</div>' +
+            '<ol class="small"><li>In Terminal on the Mac, run this (it asks for the client secret without showing it or saving it in your shell history):' +
+            '<div class="cmdrow"><code class="cmd">' + esc(cmd) + '</code><button class="small-btn" data-act="copycmd" data-cmd="' + esc(cmd) + '">Copy</button></div></li>' +
+            '<li>Paste the client secret when asked. The browser opens Google’s sign-in. Sign in as the automation account (notifications@) and click <b>Allow</b>.</li>' +
+            '<li>Terminal prints a block of text between <code>---&gt;</code> and <code>&lt;---End paste</code>. Copy it (or everything Terminal printed) and paste it here:</li></ol>' +
+            '<textarea data-bind="driveToken" placeholder="{&quot;access_token&quot;:…}">' + esc(S.driveToken || '') + '</textarea>' +
+            '<p><button class="primary" data-act="drivetoken">Connect</button></p>'
+        }
+        h += '<p class="small"><button class="link" data-act="driveconnect"' + (d.clientConfigured ? '' : ' disabled') + '>Sign in on shank instead</button> <span class="muted">(needs port 53682 free on shank)</span></p>'
       }
     }
     return h + '</div>'
@@ -1086,11 +1160,20 @@
         .catch(function (e) { document.getElementById('lerr').textContent = e.status === 401 ? 'Invalid username or password' : e.message })
     },
     rmphoto: function (el) { S.photos.splice(+el.getAttribute('data-i'), 1); render() },
-    manual: function () { S.photos = []; S.ai = { state: 'off' }; S.step = 'location'; render() },
+    manual: function () {
+      S.photos = []; S.ai = { state: 'off' }; S.step = 'location'; render()
+      refreshInventory().then(function () { if (S.step === 'location') rerender() })
+    },
     tolocation: function () {
-      identify()
+      S.ai = { state: 'pending' }
       if (!S.locId) { var rec = lsGet('stowcap.recent', []); if (rec[0] && S._locById[rec[0]]) S.locId = rec[0] }
       S.step = 'location'; render()
+      // Identify with fresh lists, so Claude's duplicate and location
+      // suggestions refer to what exists now.
+      refreshInventory().then(function () {
+        identify()
+        if (S.step === 'location') rerender()
+      })
     },
     pickloc: function (el) { S.locId = el.getAttribute('data-id'); rerender() },
     newloc: function () { S.newLoc = { name: '', parent: S.locId || '' }; rerender() },
@@ -1135,10 +1218,7 @@
       // Records may have been added or deleted in the tracker or in Stowage
       // Management since the app opened: reload both before Claude sees them.
       // If a reload fails, keep the last copy rather than stopping.
-      Promise.all([
-        loadEquipment().then(function (list) { if (list) S.equipment = list }),
-        api('GET', STOWAGE + '/items').then(function (items) { if (Array.isArray(items)) S.items = items }, function () {})
-      ]).then(identifyEquipment, identifyEquipment)
+      refreshInventory().then(identifyEquipment, identifyEquipment)
     },
     eqmanual: function () { S.photos = []; S.ai = { state: 'off' }; initEqForm(); S.step = 'eqreview'; render() },
     tomanuals: function () {
@@ -1150,6 +1230,13 @@
       api('POST', CAPTURE + '/drive/connect').catch(function (e) { toast(e.message) }).then(function () {
         S.driveBusy = null; return loadManuals()
       }).then(rerender)
+    },
+    copycmd: function (el) {
+      copyText(el.getAttribute('data-cmd')).then(function () { toast('Copied') }, function () {
+        // Couldn't copy: select the command so a long-press or Cmd-C works.
+        var code = el.parentNode.querySelector('code'); var r = document.createRange(); r.selectNodeContents(code)
+        var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); toast('Selected: press Cmd-C to copy')
+      })
     },
     drivetoken: function () {
       var text = (S.driveToken || '').trim()
@@ -1220,6 +1307,10 @@
     if (!qty || qty < 1) return toast('Quantity must be at least 1')
     if (f.mode === 'new' && !f.name.trim()) return toast('Give the item a name')
     var dup = f.mode === 'merge' && S.items.filter(function (i) { return i.id === f.dupId })[0]
+    if (f.mode === 'merge' && !dup) {
+      f.mode = 'new'; f.dupId = null; rerender()
+      return toast('The matching item no longer exists in Stowage Management. Switched to Create a separate item.')
+    }
     if (dup && dup.placements && dup.placements.length && !dup.placements.some(function (p) { return p.location_id === S.locId })) {
       return toast('Split item has no stock at this location — create a separate item instead')
     }
@@ -1243,15 +1334,31 @@
             acquired_date: f.acquired || null,
             price_paid: numOrNull(f.price)
           }
-          return api('POST', STOWAGE + '/items', body).then(function (it) { item = it; l.ok = true })
+          return api('POST', STOWAGE + '/items', body).then(function (it) { item = it; l.ok = true }, function (e) {
+            if (e.status === 400 && /location_id/.test(e.message)) {
+              throw stale('That location no longer exists in Stowage Management (it was deleted after the app loaded it). Pick the location again.', 'location')
+            }
+            throw e
+          })
         }
-        // merge into existing
+        // merge into existing. Read the item fresh first: its quantity and
+        // placements may have changed since the app loaded it, and adding to a
+        // stale count would silently overwrite those changes.
         var l2 = step('Adding ' + qty + ' to ' + dup.name)
-        var p = dup.placements && dup.placements.filter(function (p) { return p.location_id === S.locId })[0]
-        var req = p
-          ? api('PATCH', STOWAGE + '/items/' + dup.id + '/placements/' + p.id, { quantity: p.quantity + qty, note: 'Added from photo (Stowage Capture)' })
-          : api('PATCH', STOWAGE + '/items/' + dup.id, { actual_quantity: dup.actual_quantity + qty, note: 'Added from photo (Stowage Capture)' })
-        return req.then(function (it) {
+        return api('GET', STOWAGE + '/items/' + dup.id).catch(function (e) {
+          if (e.status === 404) throw stale('“' + dup.name + '” was deleted in Stowage Management after the app loaded it. Choose “Create a separate item” instead.', 'review')
+          throw e
+        }).then(function (cur) {
+          var i = S.items.findIndex(function (x) { return x.id === cur.id }); if (i >= 0) S.items[i] = cur
+          var pls = cur.placements || []
+          if (pls.length && !pls.some(function (p) { return p.location_id === S.locId })) {
+            throw stale('“' + cur.name + '” is now split across locations with no stock here. Create a separate item, or add this location to it in Stowage Management first.', 'review')
+          }
+          var p = pls.filter(function (p) { return p.location_id === S.locId })[0]
+          return p
+            ? api('PATCH', STOWAGE + '/items/' + cur.id + '/placements/' + p.id, { quantity: p.quantity + qty, note: 'Added from photo (Stowage Capture)' })
+            : api('PATCH', STOWAGE + '/items/' + cur.id, { actual_quantity: cur.actual_quantity + qty, note: 'Added from photo (Stowage Capture)' })
+        }).then(function (it) {
           item = it; l2.ok = true
           var have = {}; (it.categories || []).forEach(function (c) { have[c.id] = 1 })
           var add = catIds.filter(function (id) { return !have[id] })
@@ -1309,11 +1416,24 @@
       }
       S.step = 'done'; render()
     }).catch(function (e) {
+      if (e.staleTo) {
+        // Nothing was saved. Reload, then send the user back to fix the choice.
+        refreshInventory().then(function () {
+          if (e.staleTo === 'location') S.locId = null
+          if (e.staleTo === 'review' && S.form) { S.form.mode = 'new'; S.form.dupId = null }
+          S.log = []; S.saveFailed = false; S.step = e.staleTo; render()
+          toast(e.message)
+        })
+        return
+      }
       var last = S.log[S.log.length - 1]
       if (last && last.ok === null) { last.ok = false; last.text += ': ' + e.message } else step('Failed: ' + e.message).ok = false
       S.saveFailed = true; render()
     })
   }
+
+  // An error meaning "the app's copy was out of date"; staleTo is the screen to return to.
+  function stale (msg, to) { var e = new Error(msg); e.staleTo = to; return e }
 
   // Create a new equipment record, or apply only the ticked changes to the
   // matched one. The tracker makes a unique slug from the name when none is

@@ -116,4 +116,20 @@ label.link { color: var(--accent); cursor: pointer; text-decoration: underline; 
 .mcard .addpdf { display: flex; gap: 8px; margin-top: 10px; }
 .mcard .addpdf select { flex: 1; }
 .badge.medium { white-space: nowrap; }
-pre.cmd { background: var(--chip, #eef2f5); padding: 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; font-size: 13px; margin: 6px 0; user-select: all; }
+
+/* Claude's checks: calm, next to the field they concern */
+.hint { font-size: 13px; color: var(--warn); border-left: 3px solid var(--warn); padding: 2px 0 2px 8px; margin: 4px 0 8px; }
+.hint .link { font-size: 13px; padding: 0; }
+.checklist { font-size: 14px; border-left: 3px solid var(--warn); padding: 4px 0 4px 10px; margin: 8px 0 12px; }
+.checklist ul { margin: 4px 0 0; padding-left: 18px; }
+details.notes { margin: 6px 0 12px; color: var(--muted, #667); }
+details.notes summary { cursor: pointer; }
+details.notes ul { margin: 6px 0 0; padding-left: 18px; }
+
+/* Commands to copy: one click selects exactly the command, and the highlight
+   stays inside its box */
+.cmdrow { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
+.cmdrow .cmd { display: inline-block; max-width: 100%; box-sizing: border-box; background: var(--chip, #eef2f5); padding: 8px;
+  border-radius: 6px; white-space: pre-wrap; word-break: break-all; font-size: 13px; user-select: all; -webkit-user-select: all; flex: 1; }
+.cmdrow button { flex: none; }
+details.setup ol { padding-left: 18px; }

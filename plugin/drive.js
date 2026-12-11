@@ -22,6 +22,10 @@
  *    (rclone's own method for machines without a browser), so the sign-in
  *    port on this machine is never needed; and a weekly keep-alive so an
  *    unused connection isn't retired by Google.
+ *  - Added: an optional Google OAuth client of the owner's own (client ID and
+ *    secret from plugin settings), passed to rclone authorize and written to
+ *    rclone.conf, because rclone's shared client is rate-limited and being
+ *    retired during 2026.
  *  - Removed: the provider abstraction and the deprecated remote-name alias.
  */
 'use strict'
@@ -37,7 +41,7 @@ const AUTH_PORT = 53682
 const AUTH_TIMEOUT_MS = 5 * 60 * 1000
 const KEEPALIVE_AFTER_MS = 7 * 24 * 3600 * 1000
 
-function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folderName = () => 'advanced-maintenance-tracker-staging' }) {
+function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folderName = () => 'advanced-maintenance-tracker-staging', clientId = () => '', clientSecret = () => '' }) {
   const configPath = path.join(dataDir, 'rclone.conf')
   const statePath = path.join(dataDir, 'google-drive.json')
   let proc = null
@@ -69,6 +73,8 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
       folderId: s.folderId || null,
       folderLink: s.folderId ? `https://drive.google.com/drive/folders/${s.folderId}` : null,
       lastUsed: s.lastUsed || null,
+      clientId: clientId() || null,
+      clientConfigured: !!(clientId() && clientSecret()),
       auth: { state: authState, url: authUrl, error: authError }
     }
   }
@@ -80,7 +86,8 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
     authState = 'waiting'; authUrl = null; authError = null
     return new Promise((resolve, reject) => {
       let out = ''; let err = ''; let urlResolved = false; let tokenCaptured = false
-      const p = spawn(rclonePath(), ['authorize', 'drive', '--drive-scope', 'drive.file', '--auth-no-open-browser'],
+      const own = clientId() && clientSecret() ? [clientId(), clientSecret()] : []
+      const p = spawn(rclonePath(), ['authorize', 'drive', ...own, '--drive-scope', 'drive.file', '--auth-no-open-browser'],
         { stdio: ['pipe', 'pipe', 'pipe'] })
       proc = p
       authTimer = setTimeout(() => {
@@ -204,8 +211,10 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
   async function handleToken (tokenJson) {
     const t = JSON.parse(tokenJson)
     if (!t.access_token || !t.refresh_token) throw new Error('Invalid token: missing access_token or refresh_token')
-    // No client_id/client_secret: rclone uses its built-in Google credentials.
-    const ini = [`[${REMOTE}]`, 'type = drive', 'scope = drive.file', `token = ${tokenJson}`, ''].join('\n')
+    // With the owner's own Google client, rclone needs its ID and secret to
+    // refresh the token; without them it uses its built-in (shared) client.
+    const own = clientId() && clientSecret() ? [`client_id = ${clientId()}`, `client_secret = ${clientSecret()}`] : []
+    const ini = [`[${REMOTE}]`, 'type = drive', ...own, 'scope = drive.file', `token = ${tokenJson}`, ''].join('\n')
     await fsp.writeFile(configPath, ini, { mode: 0o600 })
     await fsp.chmod(configPath, 0o600)
     await setupFolder()
