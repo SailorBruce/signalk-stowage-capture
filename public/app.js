@@ -1130,7 +1130,16 @@
       S.kind = k; S.ai = { state: 'idle', result: null, error: null }; S.form = null; S.eqForm = null
       rerender()
     },
-    toeq: function () { S.eqForm = null; identifyEquipment(); S.step = 'eqreview'; render() },
+    toeq: function () {
+      S.eqForm = null; S.ai = { state: 'pending' }; S.step = 'eqreview'; render()
+      // Records may have been added or deleted in the tracker or in Stowage
+      // Management since the app opened: reload both before Claude sees them.
+      // If a reload fails, keep the last copy rather than stopping.
+      Promise.all([
+        loadEquipment().then(function (list) { if (list) S.equipment = list }),
+        api('GET', STOWAGE + '/items').then(function (items) { if (Array.isArray(items)) S.items = items }, function () {})
+      ]).then(identifyEquipment, identifyEquipment)
+    },
     eqmanual: function () { S.photos = []; S.ai = { state: 'off' }; initEqForm(); S.step = 'eqreview'; render() },
     tomanuals: function () {
       S.step = 'manuals'; if (!S.manuals) render()
@@ -1359,6 +1368,14 @@
         S.status.review = (S.status.review || 0) + 1
       }, function (e) { m.ok = false; m.text = 'Manual search didn’t start: ' + e.message }).then(function () { S.step = 'eqdone'; render() })
     }).catch(function (e) {
+      if (f.mode === 'update' && e.status === 404) {
+        // The record was deleted in the tracker after the app loaded it.
+        S.equipment = (S.equipment || []).filter(function (x) { return x.slug !== f.matchSlug })
+        f.mode = 'new'; f.matchSlug = null; f.ticks = {}
+        S.log = []; S.saveFailed = false; S.step = 'eqreview'; render()
+        toast('That equipment record no longer exists in the tracker. Switched to Add as new equipment.')
+        return
+      }
       l.ok = false; l.text += ': ' + e.message
       S.saveFailed = true; render()
     })
