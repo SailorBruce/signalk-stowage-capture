@@ -21,11 +21,12 @@ Without an API key everything still works; you type the details yourself.
 
 When signalk-advanced-maintenance-tracker is reachable, the photo screen has an **Add item / Add equipment** switch. Add equipment reads the device's nameplate and creates an equipment record in the tracker:
 
-1. Photograph the device and a close-up of its nameplate. The photos are used only to read the plate and are not kept.
+1. Photograph the whole unit, then a close-up of its nameplate (the screen shows both steps). The photos are used only to read the plate and are not kept.
+   Claude first transcribes the whole plate, then picks the fields from it. If the plate is only a small part of its photo, the app cuts it out of the full-size original and sends that close-up for a second read. If the serial number still isn't read, the confirm screen says so and offers a retake.
 2. Confirm brand, model, serial number, dates, description and tags.
 3. If the equipment looks like an existing record, choose: **Add as new equipment**, **Add details to the existing record** (only the changes you tick; blank fields start ticked, changes start unticked, a new description is added after the old one), or **Put it in inventory as a spare** (opens Add item with the details filled in).
 
-New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. Nameplate reading uses the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
+New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. Nameplate reading uses its own model setting (default claude-opus-5-5; parts stay on claude-sonnet-5-5) and the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
 
 Still to come in 0.2.0: finding the manuals, filing them in Google Drive, and drafting maintenance tasks for approval.
 

@@ -97,3 +97,11 @@ label.f { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4
 /* Add item / Add equipment switch on the photo screen */
 .chips.kind { margin-bottom: 4px; }
 .chips.kind .chip { font-size: 15px; padding: 8px 14px; }
+.steps-help ol { margin: 0; padding-left: 20px; }
+.steps-help li { margin: 4px 0; }
+.photos .ph .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 6px; font-size: 12px; text-align: center;
+  color: #fff; background: rgba(0, 0, 0, 0.55); }
+details.plate summary { cursor: pointer; font-weight: 600; }
+details.plate pre { white-space: pre-wrap; font-size: 13px; margin: 8px 0 0; }
+.version { margin-top: 18px; }
+label.link { color: var(--accent); cursor: pointer; text-decoration: underline; }

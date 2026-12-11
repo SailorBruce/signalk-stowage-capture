@@ -14,9 +14,12 @@
  *   GET  /status              -> { configured, model }
  *   POST /identify            -> structured suggestion for one item
  *   POST /identify-equipment  -> nameplate reading for one piece of equipment
+ *   POST /read-plate          -> second, close-up read of a cropped nameplate
  */
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
+const DEFAULT_EQUIPMENT_MODEL = 'claude-opus-5-5'
+const VERSION = require('../package.json').version
 const DEFAULT_VESSEL = 'Outbound 44 sailboat "Toodle-oo": Yanmar 4JH3-TE main engine with KM4A gearbox, NextWave generator, watermaker, two DC fridges, Espar heater, windlass, Tohatsu 20 HP dinghy outboard.'
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 const MAX_BODY = 25 * 1024 * 1024
@@ -41,9 +44,15 @@ module.exports = function (app) {
       },
       model: {
         type: 'string',
-        title: 'Claude model',
+        title: 'Claude model for parts (Add item)',
         default: DEFAULT_MODEL,
         description: 'claude-sonnet-5-5 reads part numbers well; claude-haiku-5-5 is cheaper and faster.'
+      },
+      equipmentModel: {
+        type: 'string',
+        title: 'Claude model for nameplates (Add equipment)',
+        default: DEFAULT_EQUIPMENT_MODEL,
+        description: 'Reading serial numbers is where accuracy matters most, and equipment is added rarely, so this defaults to the most capable model.'
       },
       vesselContext: {
         type: 'string',
@@ -65,7 +74,7 @@ module.exports = function (app) {
 
   plugin.start = function (opts) {
     options = opts || {}
-    app.setPluginStatus(apiKey() ? `Ready (${model()})` : 'Running — no API key, manual entry only')
+    app.setPluginStatus(apiKey() ? `Ready, v${VERSION} (${model()}; nameplates ${equipmentModel()})` : `Running v${VERSION}, no API key: manual entry only`)
   }
 
   plugin.stop = function () {}
@@ -73,15 +82,22 @@ module.exports = function (app) {
   function apiKey () {
     return (options.anthropicApiKey || process.env.ANTHROPIC_API_KEY || '').trim()
   }
+  // Every setting falls back to a default when it is missing, so a settings
+  // file saved by an older or newer version still works.
   function model () {
     return (options.model || DEFAULT_MODEL).trim()
+  }
+  function equipmentModel () {
+    return (options.equipmentModel || DEFAULT_EQUIPMENT_MODEL).trim()
   }
 
   plugin.registerWithRouter = function (router) {
     router.get('/status', (req, res) => {
       res.json({
         configured: !!apiKey(),
+        version: VERSION,
         model: model(),
+        equipmentModel: equipmentModel(),
         consumableCategory: (options.consumableCategory || 'Consumable').trim()
       })
     })
@@ -134,11 +150,31 @@ module.exports = function (app) {
           hint: String(body.hint || '').slice(0, 500),
           equipment: arr(body.equipment).slice(0, 500),
           tags: arr(body.tags).map(String).slice(0, 300),
-          items: arr(body.items).slice(0, 1000)
+          items: arr(body.items).slice(0, 1000),
+          roles: arr(body.roles).map(String).slice(0, MAX_IMAGES)
         })
         res.json(result)
       } catch (e) {
         app.error(`identify-equipment failed: ${e.message}`)
+        res.status(502).json({ error: e.message })
+      }
+    })
+
+    router.post('/read-plate', async (req, res) => {
+      let body
+      try {
+        body = await readJson(req)
+      } catch (e) {
+        return res.status(e.status || 400).json({ error: e.message })
+      }
+      if (!apiKey()) {
+        return res.status(503).json({ error: 'No Anthropic API key configured in the plugin settings' })
+      }
+      if (!body.image) return res.status(400).json({ error: 'image is required' })
+      try {
+        res.json(await readPlate({ image: body.image, hint: String(body.hint || '').slice(0, 500) }))
+      } catch (e) {
+        app.error(`read-plate failed: ${e.message}`)
         res.status(502).json({ error: e.message })
       }
     })
@@ -287,22 +323,41 @@ module.exports = function (app) {
   // --- Equipment (nameplate) --------------------------------------------
 
   const NULLABLE_STRING = { type: ['string', 'null'] }
+  const NULLABLE_NUMBER = { type: ['number', 'null'] }
+
+  // How serial numbers are usually marked; shared by both prompts.
+  const PLATE_GUIDE = 'Serial numbers are usually labelled S/N, SN, Ser. No., Serial No. or No., and may be stamped or engraved into metal, ' +
+    'printed on a separate sticker, or handwritten. Model may be labelled Model, Mod., Type or P/N. Copy characters exactly; ' +
+    'do not "correct" them. If one or two characters are unclear, give your best reading and say which in notes_for_user.'
+
+  // Fields read from the plate itself. plate_text comes first so the model
+  // transcribes everything before choosing values from it.
+  const PLATE_PROPS = {
+    plate_text: { type: ['string', 'null'], description: 'Everything printed, stamped or engraved on the nameplate, line by line, exactly as it appears. null if no nameplate is visible.' },
+    brand: NULLABLE_STRING,
+    model: { type: ['string', 'null'], description: 'Model exactly as on the plate. null if not legible.' },
+    serial_number: { type: ['string', 'null'], description: 'Serial number exactly as on the plate. null if not legible. Never invent or complete it.' },
+    serial_status: { type: 'string', enum: ['read', 'partly_legible', 'not_on_plate', 'no_nameplate_visible'], description: 'Whether the serial number was read.' },
+    part_number: NULLABLE_STRING,
+    nameplate_details: { type: ['string', 'null'], description: 'Other ratings on the plate: voltage, current, power, capacity, pressure, date of manufacture.' }
+  }
+  const PLATE_KEYS = Object.keys(PLATE_PROPS)
 
   // Structured-outputs schema: every property is listed in `required` and
   // optional values are nullable, as the API's strict schema mode expects.
   const EQUIPMENT_SCHEMA = {
     type: 'object',
     additionalProperties: false,
-    required: ['name', 'brand', 'model', 'serial_number', 'part_number', 'nameplate_details',
-      'description', 'purchase_date', 'existing_tags', 'new_tags', 'match_equipment_slug',
-      'match_reason', 'spare_item_id', 'confidence', 'notes_for_user'],
-    properties: {
+    required: PLATE_KEYS.concat(['nameplate_photo', 'box_left', 'box_top', 'box_right', 'box_bottom',
+      'name', 'description', 'purchase_date', 'existing_tags', 'new_tags', 'match_equipment_slug',
+      'match_reason', 'spare_item_id', 'confidence', 'notes_for_user']),
+    properties: Object.assign({}, PLATE_PROPS, {
+      nameplate_photo: { type: ['integer', 'null'], description: 'Number of the photo (1 = first) that shows the nameplate most clearly. null if none does.' },
+      box_left: { ...NULLABLE_NUMBER, description: 'Nameplate bounding box in that photo, as fractions of its width and height from 0 to 1. null if no nameplate.' },
+      box_top: NULLABLE_NUMBER,
+      box_right: NULLABLE_NUMBER,
+      box_bottom: NULLABLE_NUMBER,
       name: { type: 'string', description: 'Short equipment name in the style of the existing list, e.g. "Water heater" or "Bilge pump, aft".' },
-      brand: NULLABLE_STRING,
-      model: { type: ['string', 'null'], description: 'Model exactly as printed on the nameplate. null if not legible.' },
-      serial_number: { type: ['string', 'null'], description: 'Serial number exactly as printed. null if not legible. Never guess or complete it.' },
-      part_number: NULLABLE_STRING,
-      nameplate_details: { type: ['string', 'null'], description: 'Other ratings printed on the plate: voltage, current, power, capacity, pressure, date of manufacture.' },
       description: { type: ['string', 'null'], description: 'One or two sentences: what it is and which system aboard it belongs to.' },
       purchase_date: { type: ['string', 'null'], description: 'YYYY-MM-DD only if the owner\'s note gives a purchase or install date.' },
       existing_tags: { type: 'array', items: { type: 'string' }, description: 'Tags copied exactly from the provided tag list that fit.' },
@@ -312,15 +367,27 @@ module.exports = function (app) {
       spare_item_id: { type: ['string', 'null'], description: 'id of an existing inventory item that is this same product, if one exists. null if none.' },
       confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
       notes_for_user: { type: ['string', 'null'], description: 'Anything to double-check, e.g. "last two digits of the serial number are worn".' }
-    }
+    })
   }
 
-  async function identifyEquipment ({ images, hint, equipment, tags, items }) {
+  const PLATE_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: PLATE_KEYS.concat(['notes_for_user']),
+    properties: Object.assign({}, PLATE_PROPS, { notes_for_user: NULLABLE_STRING })
+  }
+
+  async function identifyEquipment ({ images, hint, equipment, tags, items, roles }) {
     const content = imageBlocks(images)
+    const order = images.map((_, i) => `Photo ${i + 1}: ${roles[i] || 'another view'}`).join('\n')
     const ctx = [
       'You are recording installed equipment aboard a cruising boat for its maintenance tracker.',
       `About the boat: ${options.vesselContext ?? DEFAULT_VESSEL}`,
-      'Read the device and its nameplate in the photo(s) and fill in the fields.',
+      'The photos, in order:',
+      order,
+      'First transcribe the nameplate in full (plate_text), then fill in the other fields from it and from the photos.',
+      PLATE_GUIDE,
+      'Also give the nameplate\'s position (nameplate_photo and the box) so a close-up can be cut from the full-size photo for a second read.',
       hint ? `The owner adds: "${hint}"` : '',
       '',
       'Equipment already recorded (slug | name | brand | model | serial number):',
@@ -334,40 +401,70 @@ module.exports = function (app) {
       'Spare parts and supplies in inventory (id | name):',
       items.length ? items.map(i => `${i.id} | ${i.name}`).join('\n') : '(empty)',
       '',
-      'Rules: copy model and serial number exactly as printed and use null when not legible; never invent them. ' +
+      'Rules: never invent a model or serial number. ' +
         'Only set match_equipment_slug when an existing record is clearly the same brand and model. ' +
         'Only set spare_item_id when an inventory item is clearly the same product. Prefer existing tags.'
     ].join('\n')
     content.push({ type: 'text', text: ctx })
 
-    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: 1500 })
-    return sanitizeEquipment(r, { equipment, tags, items })
+    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: 2500, model: equipmentModel() })
+    return sanitizeEquipment(r, { equipment, tags, items, photos: images.length })
   }
 
-  function sanitizeEquipment (r, { equipment, tags, items }) {
+  async function readPlate ({ image, hint }) {
+    const content = imageBlocks([image])
+    content.push({
+      type: 'text',
+      text: [
+        'This is a close-up of an equipment nameplate aboard a boat, cut from a larger photo.',
+        'Transcribe the plate in full (plate_text), then fill in the fields from it.',
+        PLATE_GUIDE,
+        hint ? `The owner adds: "${hint}"` : ''
+      ].join('\n')
+    })
+    const r = await claudeJson({ content, schema: PLATE_SCHEMA, maxTokens: 1500, model: equipmentModel() })
+    const out = plateFields(r)
+    out.notes_for_user = str(r.notes_for_user)
+    return out
+  }
+
+  function plateFields (r) {
+    return {
+      plate_text: str(r.plate_text),
+      brand: str(r.brand),
+      model: str(r.model),
+      serial_number: str(r.serial_number),
+      serial_status: ['read', 'partly_legible', 'not_on_plate', 'no_nameplate_visible'].includes(r.serial_status)
+        ? r.serial_status : (str(r.serial_number) ? 'read' : 'partly_legible'),
+      part_number: str(r.part_number),
+      nameplate_details: str(r.nameplate_details)
+    }
+  }
+
+  function sanitizeEquipment (r, { equipment, tags, items, photos }) {
     const eqSet = new Set(equipment.map(e => e.slug))
     const itemSet = new Set(items.map(i => String(i.id)))
     const tagMap = new Map(tags.map(t => [t.toLowerCase(), t]))
-    const s = v => (typeof v === 'string' && v.trim() ? v.trim() : null)
     const existing = arr(r.existing_tags).map(t => tagMap.get(String(t).toLowerCase())).filter(Boolean)
     const fresh = arr(r.new_tags).map(String).map(t => t.trim()).filter(t => t && !tagMap.has(t.toLowerCase())).slice(0, 2)
-    return {
-      name: s(r.name) || '',
-      brand: s(r.brand),
-      model: s(r.model),
-      serial_number: s(r.serial_number),
-      part_number: s(r.part_number),
-      nameplate_details: s(r.nameplate_details),
-      description: s(r.description),
+    // Keep the box only if it is a sensible rectangle inside the photo.
+    const b = [r.box_left, r.box_top, r.box_right, r.box_bottom].map(Number)
+    const boxOk = b.every(v => Number.isFinite(v) && v >= 0 && v <= 1) && b[2] - b[0] > 0.02 && b[3] - b[1] > 0.02
+    const photo = Number.isInteger(r.nameplate_photo) && r.nameplate_photo >= 1 && r.nameplate_photo <= photos ? r.nameplate_photo : null
+    return Object.assign(plateFields(r), {
+      nameplate_photo: photo,
+      nameplate_box: photo && boxOk ? { left: b[0], top: b[1], right: b[2], bottom: b[3] } : null,
+      name: str(r.name) || '',
+      description: str(r.description),
       purchase_date: /^\d{4}-\d{2}-\d{2}$/.test(r.purchase_date || '') ? r.purchase_date : null,
       existing_tags: [...new Set(existing)],
       new_tags: fresh,
       match_equipment_slug: eqSet.has(r.match_equipment_slug) ? r.match_equipment_slug : null,
-      match_reason: s(r.match_reason),
+      match_reason: str(r.match_reason),
       spare_item_id: itemSet.has(String(r.spare_item_id)) ? String(r.spare_item_id) : null,
       confidence: ['high', 'medium', 'low'].includes(r.confidence) ? r.confidence : 'low',
-      notes_for_user: s(r.notes_for_user)
-    }
+      notes_for_user: str(r.notes_for_user)
+    })
   }
 
   function imageBlocks (images) {
@@ -383,8 +480,8 @@ module.exports = function (app) {
    * (output_config.format). If the API or model refuses that parameter, ask
    * again with the schema in the prompt and take the JSON from the text.
    */
-  async function claudeJson ({ content, schema, maxTokens }) {
-    const base = { model: model(), max_tokens: maxTokens, messages: [{ role: 'user', content }] }
+  async function claudeJson ({ content, schema, maxTokens, model: useModel }) {
+    const base = { model: useModel || model(), max_tokens: maxTokens, messages: [{ role: 'user', content }] }
     let data
     try {
       data = await anthropic({ ...base, output_config: { format: { type: 'json_schema', schema } } })
@@ -430,6 +527,7 @@ module.exports = function (app) {
 }
 
 function arr (v) { return Array.isArray(v) ? v : [] }
+function str (v) { return typeof v === 'string' && v.trim() ? v.trim() : null }
 
 /** Pull the first JSON object out of a text reply (fenced or bare). */
 function jsonFromText (text) {
