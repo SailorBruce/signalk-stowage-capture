@@ -410,7 +410,7 @@ module.exports = function (app) {
     content.push({ type: 'text', text: ctx })
 
     const t0 = Date.now()
-    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: 2500, model: model() })
+    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: 6000, model: model() })
     const out = sanitizeEquipment(r, { equipment, tags, items, photos: images.length })
     out.elapsed_ms = Date.now() - t0
     app.debug(`identify-equipment: ${model()} in ${out.elapsed_ms} ms`)
@@ -429,7 +429,7 @@ module.exports = function (app) {
       ].join('\n')
     })
     const t0 = Date.now()
-    const r = await claudeJson({ content, schema: PLATE_SCHEMA, maxTokens: 1500, model: equipmentModel() })
+    const r = await claudeJson({ content, schema: PLATE_SCHEMA, maxTokens: 2000, model: equipmentModel() })
     const out = plateFields(r)
     out.notes_for_user = str(r.notes_for_user)
     out.elapsed_ms = Date.now() - t0
@@ -506,9 +506,15 @@ module.exports = function (app) {
     const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n')
     const obj = parseJsonObject(text)
     if (!obj) {
-      throw new Error(data.stop_reason === 'refusal'
-        ? 'Claude declined to read this photo'
-        : 'Claude did not return a structured answer — try again, or fill in the details yourself')
+      // Log enough to tell a cut-off answer from a refusal or a format problem.
+      const u = data.usage || {}
+      app.error(`no structured answer from ${base.model}: stop_reason=${data.stop_reason}, ` +
+        `input_tokens=${u.input_tokens}, output_tokens=${u.output_tokens}/${maxTokens}, reply starts: ${JSON.stringify(text.slice(0, 300))}`)
+      if (data.stop_reason === 'max_tokens') {
+        throw new Error(`Claude's answer was cut off at the ${maxTokens}-token limit — try again with fewer photos, or fill in the details yourself`)
+      }
+      if (data.stop_reason === 'refusal') throw new Error('Claude declined to read these photos')
+      throw new Error(`Claude did not return a structured answer (stopped: ${data.stop_reason}) — try again, or fill in the details yourself`)
     }
     return obj
   }
