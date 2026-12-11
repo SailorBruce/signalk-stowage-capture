@@ -1,7 +1,7 @@
 {
   "name": "signalk-stowage-capture",
-  "version": "0.1.1",
-  "description": "Snap a photo of a spare part or consumable, confirm where it's stowed and how it's tagged, and add it to signalk-stowage-mgmt — optionally linking it to signalk-advanced-maintenance-tracker tasks.",
+  "version": "0.2.0-beta.1",
+  "description": "Snap a photo of a spare part, consumable or piece of equipment: add parts to signalk-stowage-mgmt (optionally linked to maintenance tasks) or equipment to signalk-advanced-maintenance-tracker.",
   "main": "plugin/index.js",
   "keywords": [
     "signalk-node-server-plugin",

@@ -17,6 +17,18 @@ Photograph a spare part, consumable or supply on your phone, say where it's bein
 
 Without an API key everything still works; you type the details yourself.
 
+## Add equipment (0.2.0, in progress)
+
+When signalk-advanced-maintenance-tracker is reachable, the photo screen has an **Add item / Add equipment** switch. Add equipment reads the device's nameplate and creates an equipment record in the tracker:
+
+1. Photograph the device and a close-up of its nameplate. The photos are used only to read the plate and are not kept.
+2. Confirm brand, model, serial number, dates, description and tags.
+3. If the equipment looks like an existing record, choose: **Add as new equipment**, **Add details to the existing record** (only the changes you tick; blank fields start ticked, changes start unticked, a new description is added after the old one), or **Put it in inventory as a spare** (opens Add item with the details filled in).
+
+New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. Nameplate reading uses the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
+
+Still to come in 0.2.0: finding the manuals, filing them in Google Drive, and drafting maintenance tasks for approval.
+
 ## Install (on the Signal K server)
 
 ```sh

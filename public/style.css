@@ -93,3 +93,7 @@ label.f { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4
   padding: 10px 16px; border-radius: 10px; z-index: 10; max-width: 90vw; }
 .log li { margin: 4px 0; }
 .ok { color: var(--ok); } .bad { color: var(--bad); }
+
+/* Add item / Add equipment switch on the photo screen */
+.chips.kind { margin-bottom: 4px; }
+.chips.kind .chip { font-size: 15px; padding: 8px 14px; }

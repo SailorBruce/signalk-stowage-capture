@@ -24,6 +24,9 @@
       categories: keep.categories || [],
       items: keep.items || [],
       tasks: keep.tasks === undefined ? null : keep.tasks,
+      equipment: keep.equipment === undefined ? null : keep.equipment,
+      kind: keep.kind || 'item', // 'item' or 'equipment'
+      eqForm: null,
       photos: [],
       hint: '',
       ai: { state: 'idle', result: null, error: null },
@@ -120,18 +123,44 @@
     return page(1).catch(function (e) { if (isAuth(e)) throw e; return null })
   }
 
+  // Tracker equipment list; null when the tracker isn't reachable, which hides
+  // the Add equipment choice.
+  function loadEquipment () {
+    var all = []
+    function page (n) {
+      return api('GET', TRACKER + '/equipment?pageSize=200&page=' + n).then(function (r) {
+        var data = (r && r.data) || []
+        all = all.concat(data)
+        if (r && r.total > all.length && data.length) return page(n + 1)
+        return all
+      })
+    }
+    return page(1).catch(function (e) { if (isAuth(e)) throw e; return null })
+  }
+
   function loadAll () {
     return Promise.all([
       api('GET', CAPTURE + '/status').catch(function (e) { if (isAuth(e)) throw e; return { configured: false, consumableCategory: 'Consumable', missing: true } }),
       api('GET', STOWAGE + '/locations'),
       api('GET', STOWAGE + '/categories'),
       api('GET', STOWAGE + '/items'),
-      loadTasks()
+      loadTasks(),
+      loadEquipment()
     ]).then(function (r) {
       S.status = r[0]; S.locations = r[1] || []; S.categories = r[2] || []; S.items = r[3] || []; S.tasks = r[4]
+      S.equipment = r[5]
       indexLocations()
     })
   }
+
+  function equipmentTags () {
+    var seen = {}; var out = []
+    ;(S.equipment || []).forEach(function (e) {
+      ;(e.tags || []).forEach(function (t) { var k = t.toLowerCase(); if (!seen[k]) { seen[k] = 1; out.push(t) } })
+    })
+    return out.sort(function (a, b) { return a.localeCompare(b) })
+  }
+  function eqBySlug (slug) { return (S.equipment || []).filter(function (e) { return e.slug === slug })[0] || null }
 
   function start () {
     loadAll().then(function () { S.step = 'capture'; render() }).catch(function (e) {
@@ -219,6 +248,99 @@
     })
   }
 
+  function identifyEquipment () {
+    if (!S.status || !S.status.configured) { S.ai = { state: 'off' }; initEqForm(); return }
+    S.ai = { state: 'pending' }
+    var payload = {
+      images: S.photos.map(function (p) { return p.uri }),
+      hint: S.hint,
+      equipment: (S.equipment || []).map(function (e) {
+        return { slug: e.slug, name: e.name, brand: e.brand, model: e.model, serial_number: e.serial_number }
+      }),
+      tags: equipmentTags(),
+      items: S.items.map(function (i) { return { id: i.id, name: i.name } })
+    }
+    api('POST', CAPTURE + '/identify-equipment', payload, { contentType: 'application/vnd.stowage-capture+json' }).then(function (r) {
+      S.ai = { state: 'done', result: r }
+      if (S.step === 'eqreview' && !S.eqForm) { initEqForm(); render() }
+    }).catch(function (e) {
+      S.ai = { state: 'error', error: e.message }
+      if (S.step === 'eqreview' && !S.eqForm) { initEqForm(); render() }
+    })
+  }
+
+  // The fields the confirm screen edits, in screen order. All map 1:1 to the
+  // tracker's equipment record.
+  var EQ_FIELDS = [
+    { key: 'name', label: 'Name' },
+    { key: 'brand', label: 'Brand' },
+    { key: 'model', label: 'Model' },
+    { key: 'serial_number', label: 'Serial number' },
+    { key: 'purchase_date', label: 'Purchase or install date', type: 'date' },
+    { key: 'warranty_until', label: 'Warranty until', type: 'date' },
+    { key: 'description', label: 'Description', area: true }
+  ]
+
+  function initEqForm () {
+    var r = (S.ai && S.ai.result) || {}
+    var desc = []
+    if (r.description) desc.push(r.description)
+    if (r.part_number) desc.push('Part number: ' + r.part_number + '.')
+    if (r.nameplate_details) desc.push('Nameplate: ' + r.nameplate_details + '.')
+    var known = {}; equipmentTags().forEach(function (t) { known[t.toLowerCase()] = t })
+    var tags = []
+    ;(r.existing_tags || []).forEach(function (t) { tags.push({ name: known[t.toLowerCase()] || t, on: true, isNew: !known[t.toLowerCase()] }) })
+    ;(r.new_tags || []).forEach(function (t) { tags.push({ name: t, on: false, isNew: true }) })
+
+    var match = r.match_equipment_slug ? eqBySlug(r.match_equipment_slug) : null
+    S.eqForm = {
+      mode: match ? 'update' : 'new', // 'new' | 'update'
+      matchSlug: match ? match.slug : null,
+      matchReason: r.match_reason || '',
+      spareId: r.spare_item_id || null,
+      values: {
+        name: r.name || '',
+        brand: r.brand || '',
+        model: r.model || '',
+        serial_number: r.serial_number || '',
+        purchase_date: r.purchase_date || '',
+        warranty_until: '',
+        description: desc.join(' ')
+      },
+      ticks: {}, // update mode: field key -> include this change
+      tags: tags,
+      tagQuery: '',
+      findManuals: true
+    }
+    if (match) setDefaultTicks()
+  }
+
+  // Update mode: a blank field on the existing record is filled (ticked); a
+  // field that would change starts unticked; the description is appended, not
+  // replaced, and also starts unticked.
+  function setDefaultTicks () {
+    var f = S.eqForm; var cur = eqBySlug(f.matchSlug) || {}
+    f.ticks = {}
+    EQ_FIELDS.forEach(function (fd) {
+      var nv = String(f.values[fd.key] || '').trim(); var ov = String(cur[fd.key] || '').trim()
+      if (!nv || nv === ov || fd.key === 'name') return
+      f.ticks[fd.key] = !ov
+    })
+    if (f.ticks.description !== undefined) f.ticks.description = false
+  }
+
+  function eqChanges () {
+    var f = S.eqForm; var cur = eqBySlug(f.matchSlug) || {}
+    var out = []
+    EQ_FIELDS.forEach(function (fd) {
+      if (f.ticks[fd.key] === undefined) return
+      var nv = String(f.values[fd.key] || '').trim(); var ov = String(cur[fd.key] || '').trim()
+      var to = fd.key === 'description' && ov ? ov + '\n' + nv : nv
+      out.push({ key: fd.key, label: fd.label, from: ov, to: to, added: nv, on: f.ticks[fd.key] })
+    })
+    return out
+  }
+
   // ---------- form ----------
   function initForm () {
     var r = (S.ai && S.ai.result) || {}
@@ -273,9 +395,12 @@
 
   // ---------- rendering ----------
   var STEPS = ['capture', 'location', 'review', 'done']
+  var EQ_STEPS = ['capture', 'eqreview', 'eqdone']
   function renderSteps () {
-    var i = STEPS.indexOf(S.step === 'saving' ? 'review' : S.step)
-    document.getElementById('steps').innerHTML = i < 0 ? '' : STEPS.map(function (s, k) { return '<span class="' + (k <= i ? 'on' : '') + '"></span>' }).join('')
+    var list = S.kind === 'equipment' ? EQ_STEPS : STEPS
+    var cur = S.step === 'saving' ? (S.kind === 'equipment' ? 'eqreview' : 'review') : S.step
+    var i = list.indexOf(cur)
+    document.getElementById('steps').innerHTML = i < 0 ? '' : list.map(function (s, k) { return '<span class="' + (k <= i ? 'on' : '') + '"></span>' }).join('')
   }
 
   function render () {
@@ -310,29 +435,115 @@
     },
 
     capture: function () {
-      var h = '<h2>Photograph the item</h2>'
+      var eq = S.kind === 'equipment'
+      var h = ''
+      if (S.equipment) {
+        h += '<div class="chips kind">' +
+          '<span class="chip ' + (eq ? 'off' : '') + '" data-act="kind" data-k="item">📦 Add item</span>' +
+          '<span class="chip ' + (eq ? '' : 'off') + '" data-act="kind" data-k="equipment">⚙️ Add equipment</span></div>'
+      }
+      h += eq ? '<h2>Photograph the equipment</h2>' : '<h2>Photograph the item</h2>'
       if (S.status && S.status.missing) h += '<div class="banner warn">The capture plugin isn’t enabled — you can still add items, but without automatic identification.</div>'
       else if (S.status && !S.status.configured) h += '<div class="banner warn">No Anthropic API key set in the plugin settings, so you’ll fill in the details yourself.</div>'
 
       if (!S.photos.length) {
         h += '<label class="cam" for="cam"><div class="ico">📷</div><div><b>Take a photo</b></div>' +
-          '<div class="small muted">Get the label or part number in frame if there is one</div></label>' +
+          '<div class="small muted">' + (eq ? 'One of the device, then a close-up of its nameplate' : 'Get the label or part number in frame if there is one') + '</div></label>' +
           '<p class="center"><label class="btn" for="lib">Choose from library</label></p>'
       } else {
         h += '<div class="photos">' + S.photos.map(function (p, i) {
           return '<div class="ph"><img src="' + p.uri + '" alt=""><button class="x" data-act="rmphoto" data-i="' + i + '" aria-label="Remove">×</button></div>'
         }).join('') +
-          (S.photos.length < MAX_PHOTOS ? '<label class="add" for="cam"><b>+</b>Another angle</label>' : '') + '</div>' +
-          '<p class="small muted">First photo becomes the thumbnail. A close-up of the label helps.</p>'
+          (S.photos.length < MAX_PHOTOS ? '<label class="add" for="cam"><b>+</b>' + (eq ? 'Nameplate or another angle' : 'Another angle') + '</label>' : '') + '</div>' +
+          '<p class="small muted">' + (eq ? 'The photos are used to read the nameplate and are not kept.' : 'First photo becomes the thumbnail. A close-up of the label helps.') + '</p>'
       }
       if (S.busy) h += '<p class="muted"><span class="spinner"></span> Processing photo…</p>'
       h += '<label class="f" for="hint">Anything to add? (optional)</label>' +
-        '<input id="hint" data-bind="hint" value="' + esc(S.hint) + '" placeholder="e.g. box of 3, bought May 2026, expires 2028">'
+        '<input id="hint" data-bind="hint" value="' + esc(S.hint) + '" placeholder="' +
+        (eq ? 'e.g. installed 2024, aft head' : 'e.g. box of 3, bought May 2026, expires 2028') + '">'
       h += '<input class="hidden-input" id="cam" type="file" accept="image/*" capture="environment" data-file>' +
         '<input class="hidden-input" id="lib" type="file" accept="image/*" multiple data-file>'
-      h += footer('<button data-act="manual">Skip photo</button>',
-        '<button class="primary" data-act="tolocation" ' + (S.photos.length && !S.busy ? '' : 'disabled') + '>Next: location</button>')
+      h += eq
+        ? footer('<button data-act="eqmanual">Skip photo</button>',
+          '<button class="primary" data-act="toeq" ' + (S.photos.length && !S.busy ? '' : 'disabled') + '>Next: confirm</button>')
+        : footer('<button data-act="manual">Skip photo</button>',
+          '<button class="primary" data-act="tolocation" ' + (S.photos.length && !S.busy ? '' : 'disabled') + '>Next: location</button>')
       return h
+    },
+
+    eqreview: function () {
+      if (!S.eqForm) {
+        return '<h2>Reading the nameplate…</h2><div class="card center"><p><span class="spinner"></span> Claude is reading the photos.</p>' +
+          '<button class="link" data-act="eqskipai">Fill it in myself instead</button></div>' +
+          footer('<button data-act="back" data-to="capture">Back</button>', '')
+      }
+      var f = S.eqForm, r = S.ai.result || {}
+      var h = '<h2>Confirm equipment</h2>'
+      if (S.ai.state === 'error') h += '<div class="banner bad">Couldn’t read the nameplate automatically: ' + esc(S.ai.error) + '</div>'
+      if (r.confidence) h += '<p><span class="badge ' + r.confidence + '">' + r.confidence + ' confidence</span></p>'
+      if (r.notes_for_user) h += '<div class="banner warn">⚠️ ' + esc(r.notes_for_user) + '</div>'
+
+      // What to do with it
+      var match = f.matchSlug && eqBySlug(f.matchSlug)
+      var spare = f.spareId && S.items.filter(function (i) { return String(i.id) === String(f.spareId) })[0]
+      h += '<div class="card"><b>' + (match ? 'Looks like equipment you already have' : 'What is this?') + '</b>'
+      if (match) {
+        h += '<div class="small muted">' + esc(match.name) + (match.brand || match.model ? ' — ' + esc([match.brand, match.model].filter(Boolean).join(' ')) : '') +
+          (match.serial_number ? ', serial ' + esc(match.serial_number) : '') + '</div>' +
+          (f.matchReason ? '<div class="small muted">' + esc(f.matchReason) + '</div>' : '')
+      }
+      h += eqRadio('new', f.mode === 'new', 'Add as new equipment', match ? 'A second unit, or a replacement recorded separately' : '')
+      if (match) h += eqRadio('update', f.mode === 'update', 'Add details to the existing record', 'Only the changes you tick below')
+      h += eqRadio('spare', false, 'Put it in inventory as a spare', spare ? 'Inventory already has: ' + spare.name : 'Opens Add item with these details')
+      if (!match && S.equipment && S.equipment.length) {
+        h += '<select data-act="pickmatch" style="margin-top:8px"><option value="">Or pick existing equipment to add details to…</option>' +
+          S.equipment.map(function (e) { return '<option value="' + esc(e.slug) + '">' + esc(e.name + (e.model ? ' — ' + e.model : '')) + '</option>' }).join('') + '</select>'
+      }
+      h += '</div>'
+
+      if (f.mode === 'update') {
+        var changes = eqChanges()
+        h += '<h3>Changes to ' + esc(match.name) + '</h3><div class="card">'
+        if (!changes.length) h += '<p class="muted small">The record already has everything read from the nameplate.</p>'
+        h += changes.map(function (c) {
+          return '<label class="task"><input type="checkbox" data-act="eqtick" data-k="' + c.key + '" ' + (c.on ? 'checked' : '') + '>' +
+            '<div class="nm"><b>' + esc(c.label) + '</b><div class="why">' +
+            (c.key === 'description' && c.from ? 'Add after the existing text: ' + esc(c.added) : (c.from ? esc(c.from) + ' → ' : 'Fill in: ') + esc(c.to)) + '</div></div></label>'
+        }).join('')
+        h += '<p class="small muted">Ticked changes are saved. Blank fields start ticked; anything that would change starts unticked. A new description is added after the existing one.</p></div>'
+      } else {
+        h += '<div class="card">' + EQ_FIELDS.map(function (fd) {
+          var v = f.values[fd.key]
+          var attr = 'data-bind="eqForm.values.' + fd.key + '"'
+          return '<label class="f">' + esc(fd.label) + '</label>' + (fd.area
+            ? '<textarea ' + attr + '>' + esc(v) + '</textarea>'
+            : '<input ' + (fd.type ? 'type="' + fd.type + '" ' : 'autocapitalize="off" ') + attr + ' value="' + esc(v) + '">')
+        }).join('') +
+          '<p class="small muted">Put where it is fitted and key part numbers in the description; the tracker has no location field.</p></div>'
+      }
+
+      // Tags (sent in full on create; on update, only tags it lacks are added)
+      h += '<h3>Tags</h3><div class="card"><div class="chips">' + f.tags.map(function (t, i) {
+        return '<span class="chip ' + (t.on ? '' : 'off') + (t.isNew ? ' new' : '') + '" data-act="eqtag" data-i="' + i + '">' +
+          (t.on ? '<span class="tick">✓</span>' : '') + esc(t.name) + (t.isNew ? ' <span class="small">(new)</span>' : '') + '</span>'
+      }).join('') + (f.tags.length ? '' : '<span class="muted small">No tags yet</span>') + '</div>' +
+        '<input id="etq" style="margin-top:10px" data-bind="eqForm.tagQuery" placeholder="Add a tag…" value="' + esc(f.tagQuery) + '" autocomplete="off">' +
+        '<div id="eqtagdrop">' + eqTagDropHtml() + '</div></div>'
+
+      h += '<div class="card"><label class="switch"><span><b>Find manuals</b><div class="small muted">Not in this test build yet: manual search comes in the next one.</div></span>' +
+        '<input type="checkbox" data-act="findmanuals" ' + (f.findManuals ? 'checked' : '') + ' disabled></label></div>'
+
+      h += footer('<button data-act="back" data-to="capture">Back</button>',
+        '<button class="primary" data-act="saveeq">' + (f.mode === 'update' ? 'Save changes' : 'Add to tracker') + '</button>')
+      return h
+    },
+
+    eqdone: function () {
+      var s = S.saved
+      return '<h2>' + esc(s.title) + ' ✓</h2><div class="card"><b>' + esc(s.name) + '</b><div class="small muted">' + esc(s.summary) + '</div></div>' +
+        '<div class="card"><ul class="log">' + S.log.map(function (l) { return '<li class="' + (l.ok === false ? 'bad' : 'ok') + '">' + (l.ok === false ? '✗ ' : '✓ ') + esc(l.text) + '</li>' }).join('') + '</ul></div>' +
+        '<p class="center"><a href="/signalk-advanced-maintenance-tracker/" class="small">Open the Maintenance Tracker</a></p>' +
+        footer('', '<button class="primary big" data-act="newitem">📷 Add more</button>')
     },
 
     location: function () {
@@ -448,7 +659,7 @@
       return '<h2>Saving…</h2><div class="card"><ul class="log">' + S.log.map(function (l) {
         return '<li class="' + (l.ok === false ? 'bad' : l.ok ? 'ok' : '') + '">' + (l.ok === false ? '✗ ' : l.ok ? '✓ ' : '… ') + esc(l.text) + '</li>'
       }).join('') + '</ul></div>' + (S.saveFailed
-        ? footer('<button data-act="back" data-to="review">Back to edit</button>', '<button class="primary" data-act="newitem">Start over</button>')
+        ? footer('<button data-act="back" data-to="' + (S.kind === 'equipment' ? 'eqreview' : 'review') + '">Back to edit</button>', '<button class="primary" data-act="newitem">Start over</button>')
         : '')
     },
 
@@ -468,6 +679,50 @@
     if (a.state === 'done' && a.result) return '<div class="banner info">Identified: <b>' + esc(a.result.name) + '</b></div>'
     if (a.state === 'error') return '<div class="banner bad small">Identification failed: ' + esc(a.error) + ' — pick a location, then fill in the details on the next screen.</div>'
     return ''
+  }
+
+  function eqRadio (value, checked, label, sub) {
+    return '<label class="radio"><input type="radio" name="eqmode" value="' + value + '" data-act="eqmode" ' + (checked ? 'checked' : '') + '>' +
+      '<span>' + esc(label) + (sub ? '<div class="small muted">' + esc(sub) + '</div>' : '') + '</span></label>'
+  }
+
+  function eqTagDropHtml () {
+    var f = S.eqForm; var q = (f && f.tagQuery || '').trim()
+    if (!q) return ''
+    var have = {}; f.tags.forEach(function (t) { if (t.on) have[t.name.toLowerCase()] = 1 })
+    var ql = q.toLowerCase(); var all = equipmentTags()
+    var hits = all.filter(function (t) { return t.toLowerCase().indexOf(ql) >= 0 && !have[t.toLowerCase()] }).slice(0, 8)
+    var out = hits.map(function (t) { return '<div data-act="eqaddtag" data-name="' + esc(t) + '">' + esc(t) + '</div>' })
+    var exact = all.some(function (t) { return t.toLowerCase() === ql })
+    if (!exact && !have[ql]) out.push('<div data-act="eqaddtag" data-name="' + esc(q) + '">+ New tag “' + esc(q) + '”</div>')
+    return out.length ? '<div class="dropdown">' + out.join('') + '</div>' : ''
+  }
+
+  // "Put it in inventory as a spare": hand the nameplate reading to the
+  // existing Add item flow, as if Claude had identified it as an item.
+  function toSpare () {
+    var r = (S.ai && S.ai.result) || {}
+    var v = S.eqForm ? S.eqForm.values : {}
+    var name = [v.brand, v.model].filter(Boolean).join(' ') || v.name || r.name || ''
+    S.ai = {
+      state: S.ai && S.ai.state === 'done' ? 'done' : 'off',
+      result: {
+        name: name,
+        manufacturer: v.brand || null,
+        part_number: r.part_number || null,
+        description: [v.description, v.serial_number ? 'Serial number: ' + v.serial_number + '.' : ''].filter(Boolean).join(' ') || null,
+        quantity: 1,
+        is_consumable: false,
+        existing_categories: [],
+        new_categories: [],
+        maintenance_tasks: [],
+        duplicate_item_id: S.eqForm && S.eqForm.spareId,
+        confidence: r.confidence
+      }
+    }
+    S.kind = 'item'; S.eqForm = null; S.form = null
+    if (!S.locId) { var rec = lsGet('stowcap.recent', []); if (rec[0] && S._locById[rec[0]]) S.locId = rec[0] }
+    S.step = 'location'; render()
   }
 
   function radio (name, value, checked, label, sub) {
@@ -535,6 +790,7 @@
     setPath(b, e.target.value)
     if (b === 'locQuery') document.getElementById('loclist').innerHTML = locListHtml()
     if (b === 'form.tagQuery') document.getElementById('tagdrop').innerHTML = tagDropHtml()
+    if (b === 'eqForm.tagQuery') document.getElementById('eqtagdrop').innerHTML = eqTagDropHtml()
   })
 
   $app.addEventListener('change', function (e) {
@@ -554,6 +810,16 @@
       S.form.attach = t.checked
     } else if (act === 'mode') {
       S.form.mode = t.value; rerender()
+    } else if (act === 'eqmode') {
+      if (t.value === 'spare') { toSpare(); return }
+      S.eqForm.mode = t.value
+      if (t.value === 'update') setDefaultTicks()
+      rerender()
+    } else if (act === 'eqtick') {
+      S.eqForm.ticks[t.getAttribute('data-k')] = t.checked
+    } else if (act === 'pickmatch' && t.value) {
+      S.eqForm.matchSlug = t.value; S.eqForm.matchReason = 'Picked by you'; S.eqForm.mode = 'update'
+      setDefaultTicks(); rerender()
     } else if (act === 'addlink' && t.value) {
       var task = S.tasks.filter(function (x) { return x.slug === t.value })[0]
       S.form.links.push({ slug: task.slug, name: task.name, on: true, qty: 1, reason: '' })
@@ -616,8 +882,29 @@
       f.tagQuery = ''; rerender()
     },
     save: function () { save() },
+    kind: function (el) {
+      var k = el.getAttribute('data-k')
+      if (k === S.kind) return
+      S.kind = k; S.ai = { state: 'idle', result: null, error: null }; S.form = null; S.eqForm = null
+      rerender()
+    },
+    toeq: function () { S.eqForm = null; identifyEquipment(); S.step = 'eqreview'; render() },
+    eqmanual: function () { S.photos = []; S.ai = { state: 'off' }; initEqForm(); S.step = 'eqreview'; render() },
+    eqskipai: function () { S.ai = { state: 'off' }; initEqForm(); render() },
+    eqtag: function (el) { var t = S.eqForm.tags[+el.getAttribute('data-i')]; t.on = !t.on; rerender() },
+    eqaddtag: function (el) {
+      var name = el.getAttribute('data-name'); var f = S.eqForm
+      var ex = f.tags.filter(function (t) { return t.name.toLowerCase() === name.toLowerCase() })[0]
+      if (ex) ex.on = true
+      else {
+        var known = equipmentTags().filter(function (t) { return t.toLowerCase() === name.toLowerCase() })[0]
+        f.tags.push({ name: known || name, on: true, isNew: !known })
+      }
+      f.tagQuery = ''; rerender()
+    },
+    saveeq: function () { saveEquipment() },
     newitem: function () {
-      var keep = { status: S.status, locations: S.locations, categories: S.categories, items: S.items, tasks: S.tasks, locId: S.locId }
+      var keep = { status: S.status, locations: S.locations, categories: S.categories, items: S.items, tasks: S.tasks, locId: S.locId, equipment: S.equipment, kind: S.kind }
       var idx = S._locById
       S = freshState(keep); S._locById = idx; S.step = 'capture'; render()
     }
@@ -723,6 +1010,58 @@
     }).catch(function (e) {
       var last = S.log[S.log.length - 1]
       if (last && last.ok === null) { last.ok = false; last.text += ': ' + e.message } else step('Failed: ' + e.message).ok = false
+      S.saveFailed = true; render()
+    })
+  }
+
+  // Create a new equipment record, or apply only the ticked changes to the
+  // matched one. The tracker makes a unique slug from the name when none is
+  // sent, so a new record can never replace an existing one.
+  function saveEquipment () {
+    var f = S.eqForm
+    var tags = f.tags.filter(function (t) { return t.on }).map(function (t) { return t.name })
+    var req, title, l
+
+    if (f.mode === 'new') {
+      var v = f.values
+      if (!String(v.name).trim()) return toast('Give the equipment a name')
+      var body = { name: String(v.name).trim(), tags: tags }
+      EQ_FIELDS.forEach(function (fd) {
+        if (fd.key === 'name') return
+        var x = String(v[fd.key] || '').trim()
+        body[fd.key] = x || null
+      })
+      S.log = []; S.saveFailed = false; S.step = 'saving'; render()
+      l = step('Creating ' + body.name + ' in the tracker')
+      req = api('POST', TRACKER + '/equipment', body)
+      title = 'Added'
+    } else {
+      var cur = eqBySlug(f.matchSlug)
+      var upd = {}; var n = 0
+      eqChanges().forEach(function (c) { if (c.on) { upd[c.key] = c.to || null; n++ } })
+      var have = {}; (cur.tags || []).forEach(function (t) { have[t.toLowerCase()] = 1 })
+      var addTags = tags.filter(function (t) { return !have[t.toLowerCase()] })
+      // The tracker replaces the whole tag list, so send the existing tags plus the new ones.
+      if (addTags.length) upd.tags = (cur.tags || []).concat(addTags)
+      if (!n && !addTags.length) return toast('Nothing ticked to change')
+      S.log = []; S.saveFailed = false; S.step = 'saving'; render()
+      l = step('Updating ' + cur.name + ' (' + [n ? n + ' field(s)' : '', addTags.length ? addTags.length + ' tag(s)' : ''].filter(Boolean).join(', ') + ')')
+      req = api('PUT', TRACKER + '/equipment/' + encodeURIComponent(cur.slug), upd)
+      title = 'Updated'
+    }
+
+    req.then(function (eq) {
+      l.ok = true
+      var i = (S.equipment || []).findIndex(function (x) { return x.slug === eq.slug })
+      if (i >= 0) S.equipment[i] = eq; else (S.equipment = S.equipment || []).push(eq)
+      S.saved = {
+        title: title,
+        name: eq.name,
+        summary: [eq.brand, eq.model].filter(Boolean).join(' ') + (eq.serial_number ? ', serial ' + eq.serial_number : '')
+      }
+      S.step = 'eqdone'; render()
+    }).catch(function (e) {
+      l.ok = false; l.text += ': ' + e.message
       S.saveFailed = true; render()
     })
   }

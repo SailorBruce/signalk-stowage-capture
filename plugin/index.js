@@ -11,8 +11,9 @@
  * two plugins' own webapps talk to their APIs.
  *
  * Routes (mounted by Signal K at /plugins/signalk-stowage-capture):
- *   GET  /status    -> { configured, model }
- *   POST /identify  -> structured suggestion for one item
+ *   GET  /status              -> { configured, model }
+ *   POST /identify            -> structured suggestion for one item
+ *   POST /identify-equipment  -> nameplate reading for one piece of equipment
  */
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
@@ -110,6 +111,34 @@ module.exports = function (app) {
         res.json(result)
       } catch (e) {
         app.error(`identify failed: ${e.message}`)
+        res.status(502).json({ error: e.message })
+      }
+    })
+
+    router.post('/identify-equipment', async (req, res) => {
+      let body
+      try {
+        body = await readJson(req)
+      } catch (e) {
+        return res.status(e.status || 400).json({ error: e.message })
+      }
+      if (!apiKey()) {
+        return res.status(503).json({ error: 'No Anthropic API key configured in the plugin settings' })
+      }
+      const images = Array.isArray(body.images) ? body.images.slice(0, MAX_IMAGES) : []
+      if (!images.length) return res.status(400).json({ error: 'images[] is required' })
+
+      try {
+        const result = await identifyEquipment({
+          images,
+          hint: String(body.hint || '').slice(0, 500),
+          equipment: arr(body.equipment).slice(0, 500),
+          tags: arr(body.tags).map(String).slice(0, 300),
+          items: arr(body.items).slice(0, 1000)
+        })
+        res.json(result)
+      } catch (e) {
+        app.error(`identify-equipment failed: ${e.message}`)
         res.status(502).json({ error: e.message })
       }
     })
@@ -255,6 +284,148 @@ module.exports = function (app) {
     }
   }
 
+  // --- Equipment (nameplate) --------------------------------------------
+
+  const NULLABLE_STRING = { type: ['string', 'null'] }
+
+  // Structured-outputs schema: every property is listed in `required` and
+  // optional values are nullable, as the API's strict schema mode expects.
+  const EQUIPMENT_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['name', 'brand', 'model', 'serial_number', 'part_number', 'nameplate_details',
+      'description', 'purchase_date', 'existing_tags', 'new_tags', 'match_equipment_slug',
+      'match_reason', 'spare_item_id', 'confidence', 'notes_for_user'],
+    properties: {
+      name: { type: 'string', description: 'Short equipment name in the style of the existing list, e.g. "Water heater" or "Bilge pump, aft".' },
+      brand: NULLABLE_STRING,
+      model: { type: ['string', 'null'], description: 'Model exactly as printed on the nameplate. null if not legible.' },
+      serial_number: { type: ['string', 'null'], description: 'Serial number exactly as printed. null if not legible. Never guess or complete it.' },
+      part_number: NULLABLE_STRING,
+      nameplate_details: { type: ['string', 'null'], description: 'Other ratings printed on the plate: voltage, current, power, capacity, pressure, date of manufacture.' },
+      description: { type: ['string', 'null'], description: 'One or two sentences: what it is and which system aboard it belongs to.' },
+      purchase_date: { type: ['string', 'null'], description: 'YYYY-MM-DD only if the owner\'s note gives a purchase or install date.' },
+      existing_tags: { type: 'array', items: { type: 'string' }, description: 'Tags copied exactly from the provided tag list that fit.' },
+      new_tags: { type: 'array', items: { type: 'string' }, description: 'At most 2 new tags, only if nothing existing fits.' },
+      match_equipment_slug: { type: ['string', 'null'], description: 'slug of an existing equipment record that is this same unit or model (same brand and model). null if none.' },
+      match_reason: NULLABLE_STRING,
+      spare_item_id: { type: ['string', 'null'], description: 'id of an existing inventory item that is this same product, if one exists. null if none.' },
+      confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+      notes_for_user: { type: ['string', 'null'], description: 'Anything to double-check, e.g. "last two digits of the serial number are worn".' }
+    }
+  }
+
+  async function identifyEquipment ({ images, hint, equipment, tags, items }) {
+    const content = imageBlocks(images)
+    const ctx = [
+      'You are recording installed equipment aboard a cruising boat for its maintenance tracker.',
+      `About the boat: ${options.vesselContext ?? DEFAULT_VESSEL}`,
+      'Read the device and its nameplate in the photo(s) and fill in the fields.',
+      hint ? `The owner adds: "${hint}"` : '',
+      '',
+      'Equipment already recorded (slug | name | brand | model | serial number):',
+      equipment.length
+        ? equipment.map(e => `${e.slug} | ${e.name} | ${e.brand || ''} | ${e.model || ''} | ${e.serial_number || ''}`).join('\n')
+        : '(none)',
+      '',
+      'Equipment tags in use:',
+      tags.length ? tags.map(t => `- ${t}`).join('\n') : '(none yet)',
+      '',
+      'Spare parts and supplies in inventory (id | name):',
+      items.length ? items.map(i => `${i.id} | ${i.name}`).join('\n') : '(empty)',
+      '',
+      'Rules: copy model and serial number exactly as printed and use null when not legible; never invent them. ' +
+        'Only set match_equipment_slug when an existing record is clearly the same brand and model. ' +
+        'Only set spare_item_id when an inventory item is clearly the same product. Prefer existing tags.'
+    ].join('\n')
+    content.push({ type: 'text', text: ctx })
+
+    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: 1500 })
+    return sanitizeEquipment(r, { equipment, tags, items })
+  }
+
+  function sanitizeEquipment (r, { equipment, tags, items }) {
+    const eqSet = new Set(equipment.map(e => e.slug))
+    const itemSet = new Set(items.map(i => String(i.id)))
+    const tagMap = new Map(tags.map(t => [t.toLowerCase(), t]))
+    const s = v => (typeof v === 'string' && v.trim() ? v.trim() : null)
+    const existing = arr(r.existing_tags).map(t => tagMap.get(String(t).toLowerCase())).filter(Boolean)
+    const fresh = arr(r.new_tags).map(String).map(t => t.trim()).filter(t => t && !tagMap.has(t.toLowerCase())).slice(0, 2)
+    return {
+      name: s(r.name) || '',
+      brand: s(r.brand),
+      model: s(r.model),
+      serial_number: s(r.serial_number),
+      part_number: s(r.part_number),
+      nameplate_details: s(r.nameplate_details),
+      description: s(r.description),
+      purchase_date: /^\d{4}-\d{2}-\d{2}$/.test(r.purchase_date || '') ? r.purchase_date : null,
+      existing_tags: [...new Set(existing)],
+      new_tags: fresh,
+      match_equipment_slug: eqSet.has(r.match_equipment_slug) ? r.match_equipment_slug : null,
+      match_reason: s(r.match_reason),
+      spare_item_id: itemSet.has(String(r.spare_item_id)) ? String(r.spare_item_id) : null,
+      confidence: ['high', 'medium', 'low'].includes(r.confidence) ? r.confidence : 'low',
+      notes_for_user: s(r.notes_for_user)
+    }
+  }
+
+  function imageBlocks (images) {
+    return images.map(uri => {
+      const m = /^data:(image\/(?:jpeg|png|webp|gif));base64,(.+)$/s.exec(String(uri))
+      if (!m) throw new Error('images must be base64 data URIs (jpeg/png/webp/gif)')
+      return { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } }
+    })
+  }
+
+  /**
+   * Ask Claude for a JSON object matching `schema`, using structured outputs
+   * (output_config.format). If the API or model refuses that parameter, ask
+   * again with the schema in the prompt and take the JSON from the text.
+   */
+  async function claudeJson ({ content, schema, maxTokens }) {
+    const base = { model: model(), max_tokens: maxTokens, messages: [{ role: 'user', content }] }
+    let data
+    try {
+      data = await anthropic({ ...base, output_config: { format: { type: 'json_schema', schema } } })
+    } catch (e) {
+      if (!(e.status === 400 && /output_config|format|schema/i.test(e.message))) throw e
+      app.debug(`structured outputs refused (${e.message}); falling back to a JSON prompt`)
+      const fallback = content.concat({
+        type: 'text',
+        text: 'Reply with only one JSON object, no other text, matching this JSON schema:\n' + JSON.stringify(schema)
+      })
+      data = await anthropic({ ...base, messages: [{ role: 'user', content: fallback }] })
+    }
+    const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n')
+    const obj = parseJsonObject(text)
+    if (!obj) {
+      throw new Error(data.stop_reason === 'refusal'
+        ? 'Claude declined to read this photo'
+        : 'Claude did not return a structured answer — try again, or fill in the details yourself')
+    }
+    return obj
+  }
+
+  async function anthropic (payload) {
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': apiKey(),
+        'anthropic-version': '2023-06-01'
+      },
+      body: JSON.stringify(payload)
+    })
+    const text = await res.text()
+    if (!res.ok) {
+      let msg = text
+      try { msg = JSON.parse(text).error.message } catch (_) {}
+      throw Object.assign(new Error(`Anthropic API ${res.status}: ${String(msg).slice(0, 300)}`), { status: res.status })
+    }
+    return JSON.parse(text)
+  }
+
   return plugin
 }
 
@@ -268,6 +439,21 @@ function jsonFromText (text) {
   try {
     const o = JSON.parse(candidate)
     return o && typeof o === 'object' && typeof o.name === 'string' ? o : null
+  } catch (_) { return null }
+}
+
+/** Parse a whole-text JSON object, or the first one inside fenced or bare text. */
+function parseJsonObject (text) {
+  if (!text) return null
+  try {
+    const o = JSON.parse(text)
+    if (o && typeof o === 'object' && !Array.isArray(o)) return o
+  } catch (_) {}
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text)
+  const candidate = fenced ? fenced[1] : text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)
+  try {
+    const o = JSON.parse(candidate)
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : null
   } catch (_) { return null }
 }
 
