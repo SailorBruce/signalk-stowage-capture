@@ -49,7 +49,7 @@ Manuals are filed with [rclone](https://rclone.org) on the server, which must be
 
 **Then connect once**, from **Review manuals**:
 
-1. On a computer with a browser and rclone (for example `brew install rclone` on a Mac), run the command the app shows. It asks for the client secret at a hidden prompt, so the secret isn't shown or saved in shell history, then runs `rclone authorize drive <client id> "$CS" --drive-scope drive.file`.
+1. On a computer with a browser and rclone (for example `brew install rclone` on a Mac), run the command the app shows. It asks for the client secret at a hidden prompt (`printf` and `read -rs`, which work in both zsh and bash), so the secret isn't shown or saved in shell history, then runs `rclone authorize drive <client id> "$CS" --drive-scope drive.file`.
 2. Sign in with the Google account that should own the files and allow access.
 3. Paste what rclone prints between `--->` and `<---End paste` (or all of its output) into the app and tap **Connect**.
 

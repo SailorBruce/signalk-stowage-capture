@@ -897,9 +897,11 @@
             '<li>Signal K admin → Server → Plugin Config → Stowage Capture: paste them into <b>Google OAuth client ID</b> and <b>secret</b>, and Submit.</li>' +
             '<li>Come back here and tap Refresh.</li></ol></details>'
         } else {
-          var cmd = 'read -s -p "Client secret: " CS; echo; rclone authorize drive "' + d.clientId + '" "$CS" --drive-scope drive.file; unset CS'
+          // printf + read -rs works in both zsh (the Mac's default shell) and bash;
+          // zsh's read -p means something else.
+          var cmd = 'printf \'Client secret: \'; read -rs CS; echo; rclone authorize drive "' + d.clientId + '" "$CS" --drive-scope drive.file; unset CS'
           h += '<div class="small muted">Not connected. Connect it once, from your Mac, so nothing on the boat needs stopping.</div>' +
-            '<ol class="small"><li>In Terminal on the Mac, run this (it asks for the client secret without showing it or saving it in your shell history):' +
+            '<ol class="small"><li>Check rclone is installed on the Mac (<code>which rclone</code>; if not, <code>brew install rclone</code>). Then, in Terminal, run this. It asks for the client secret without showing it or saving it in your shell history:' +
             '<div class="cmdrow"><code class="cmd">' + esc(cmd) + '</code><button class="small-btn" data-act="copycmd" data-cmd="' + esc(cmd) + '">Copy</button></div></li>' +
             '<li>Paste the client secret when asked. The browser opens Google’s sign-in. Sign in as the automation account (notifications@) and click <b>Allow</b>.</li>' +
             '<li>Terminal prints a block of text between <code>---&gt;</code> and <code>&lt;---End paste</code>. Copy it (or everything Terminal printed) and paste it here:</li></ol>' +
