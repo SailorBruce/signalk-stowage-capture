@@ -7,7 +7,7 @@ Photograph a spare part, consumable or supply on your phone, say where it's bein
 Both Add item and Add equipment show photo guidance: first the whole item or unit, then a close-up of its label, part number or nameplate.
 
 1. **Photo.** Take 1–4 shots (the part plus a label close-up works best) and add an optional hint, e.g. "box of 3, expires 2028". Claude identifies the item in the background.
-2. **Location (required).** Search your stowage spaces and containers, or tap a quick pick. Quick picks are your recent locations plus ✨ Claude's suggestion, based on where similar items already live. You can create a new container or space from this screen.
+2. **Location (required).** Browse your stowage spaces and containers in a tree that starts collapsed (tap ▸ to open a branch, ▾ to close it; tap the name to pick it), search them, or tap a quick pick. A collapsed branch holding the picked location is highlighted. With Stowage Management's multiple sites turned on, the tree is grouped by site, and a new top-level space asks which site it belongs to. Quick picks are your recent locations plus ✨ Claude's suggestion, based on where similar items already live. You can create a new container or space from this screen.
 3. **Confirm.** Every field is editable:
    - Name, quantity, and notes (manufacturer, part number, description).
    - **Tags (stowage categories).** Matching existing tags come pre-selected. Up to two suggested new tags are shown dashed, and they are only created if you tick them.
@@ -129,7 +129,11 @@ Anything the model references that doesn't exist (a tag, task, location or item)
 
 ## How it talks to the other plugins
 
-The webapp calls stowage-mgmt (`/plugins/signalk-stowage-mgmt`) and the tracker (`/plugins/signalk-advanced-maintenance-tracker/api`) directly, same-origin, using your Signal K login. That's the same way their own webapps work, so this plugin holds no credentials for them. The identify request uses a vendor content type so Signal K's small upstream JSON body limit doesn't reject multi-MB photo payloads.
+The webapp calls stowage-mgmt (`/plugins/signalk-stowage-mgmt`) and the tracker (`/plugins/signalk-advanced-maintenance-tracker/api`) directly, same-origin, using your Signal K login. That's the same way their own webapps work, so this plugin holds no credentials for them.
+
+### Who can use it
+
+Like signalk-stowage-mgmt 1.4.1, this plugin's routes take Signal K's access levels (Signal K server 2.31.0 or later): a Read/Write user can capture items and review manuals, and connecting or disconnecting Google Drive stays admin-only. The maintenance tracker's routes are admin-only, so for a non-admin user the app hides Add equipment and skips linking maintenance tasks. The identify request uses a vendor content type so Signal K's small upstream JSON body limit doesn't reject multi-MB photo payloads.
 
 ## Not yet supported
 

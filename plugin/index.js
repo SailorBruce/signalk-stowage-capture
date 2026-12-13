@@ -34,6 +34,28 @@ const { createDrafts } = require('./drafts')
 const DEFAULT_DRAFT_MODEL = 'claude-opus-5-5'
 const MAX_IMAGES = 4
 
+// Signal K treats a plugin's routes as admin-only unless they are registered
+// through router.access('readonly' | 'readwrite') (server 2.31.0+). Match
+// signalk-stowage-mgmt 1.4.1: reads need Read Only, captures and manual review
+// need Read/Write, and connecting or disconnecting Google Drive stays admin.
+const ADMIN_ROUTES = new Set([
+  'POST /drive/connect', 'POST /drive/callback', 'POST /drive/token',
+  'POST /drive/cancel', 'POST /drive/disconnect'
+])
+function withRouteAccess (router) {
+  const hasAccess = typeof router.access === 'function'
+  const wrapped = { use (...a) { router.use(...a); return wrapped } }
+  for (const m of ['get', 'post', 'put', 'patch', 'delete']) {
+    wrapped[m] = (path, ...handlers) => {
+      const admin = ADMIN_ROUTES.has(m.toUpperCase() + ' ' + path)
+      if (hasAccess && !admin) router.access(m === 'get' ? 'readonly' : 'readwrite')[m](path, ...handlers)
+      else router[m](path, ...handlers)
+      return wrapped
+    }
+  }
+  return wrapped
+}
+
 module.exports = function (app) {
   const plugin = {
     id: 'signalk-stowage-capture',
@@ -186,7 +208,8 @@ module.exports = function (app) {
     return (options.equipmentModel || DEFAULT_EQUIPMENT_MODEL).trim()
   }
 
-  plugin.registerWithRouter = function (router) {
+  plugin.registerWithRouter = function (signalkRouter) {
+    const router = withRouteAccess(signalkRouter)
     router.get('/status', (req, res) => {
       res.json({
         configured: !!apiKey(),

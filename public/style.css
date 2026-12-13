@@ -60,6 +60,13 @@ label.f { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4
 .loc.sel { background: var(--chip); font-weight: 600; }
 .loc .path { font-size: 12px; color: var(--muted); }
 .loc .i { width: 22px; text-align: center; flex: 0 0 22px; }
+.loc .nm { min-width: 0; }
+.loc .fold { flex: 0 0 34px; width: 34px; height: 34px; margin: -8px -4px -8px 0; padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: 16px; line-height: 34px; text-align: center; cursor: pointer; }
+.loc button.fold:active { background: var(--chip); }
+.loc .cnt { font-size: 12px; font-weight: 400; color: var(--muted); }
+.loc.anc > .nm { color: var(--accent); }
+.loc.site { font-weight: 600; background: var(--bg); padding-left: 4px; }
 .banner { border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 15px; }
 .banner.info { background: var(--chip); }
 .banner.warn { background: #fff3d6; color: #5c3b00; }

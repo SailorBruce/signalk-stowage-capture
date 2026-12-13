@@ -21,6 +21,7 @@
       step: 'loading',
       status: keep.status || null,
       locations: keep.locations || [],
+      sites: keep.sites || [],
       categories: keep.categories || [],
       items: keep.items || [],
       tasks: keep.tasks === undefined ? null : keep.tasks,
@@ -32,6 +33,7 @@
       ai: { state: 'idle', result: null, error: null },
       locId: keep.locId || null,
       locQuery: '',
+      locOpen: {}, // expanded nodes in the location tree; empty, so each capture starts collapsed
       newLoc: null,
       form: null,
       log: [],
@@ -97,6 +99,20 @@
     S.locations.forEach(function (l) { S._locById[l.id] = l })
     S.locations.forEach(function (l) { l._path = locPath(l.id) })
     S.locations.sort(function (a, b) { return a._path.localeCompare(b._path) })
+    // Children of each location, for the tree. A location whose parent is
+    // missing is shown at the top level rather than lost.
+    S._kids = {}; S._roots = []
+    S.locations.forEach(function (l) {
+      if (l.parent_id && S._locById[l.parent_id]) (S._kids[l.parent_id] = S._kids[l.parent_id] || []).push(l)
+      else S._roots.push(l)
+    })
+  }
+  // Stowage Management 1.4 can split inventory between sites (boat, shed, …).
+  // Group the tree by site only when there is more than one.
+  function multiSite () { return S.sites && S.sites.length > 1 }
+  function vesselSiteId () {
+    var v = (S.sites || []).filter(function (x) { return x.is_vessel })[0] || (S.sites || [])[0]
+    return v ? v.id : null
   }
   function itemLocText (it) {
     if (it.placements && it.placements.length) {
@@ -110,6 +126,12 @@
     return null
   }
 
+  // The tracker's routes are admin-only, while Stowage Management 1.4.1 lets
+  // Read/Write users in. A signed-in non-admin then gets 401/403 from the
+  // tracker only: carry on without it. (Not signed in at all, the Stowage
+  // Management calls fail too and bring up the sign-in screen.)
+  function trackerDown (e) { S.trackerDenied = isAuth(e); return null }
+
   function loadTasks () {
     var all = []
     function page (n) {
@@ -120,7 +142,7 @@
         return all.filter(function (t) { return !t.is_archived })
       })
     }
-    return page(1).catch(function (e) { if (isAuth(e)) throw e; return null })
+    return page(1).catch(trackerDown)
   }
 
   // Tracker equipment list; null when the tracker isn't reachable, which hides
@@ -135,7 +157,12 @@
         return all
       })
     }
-    return page(1).catch(function (e) { if (isAuth(e)) throw e; return null })
+    return page(1).catch(trackerDown)
+  }
+
+  // Sites exist from Stowage Management 1.4.0; older versions have no route.
+  function loadSites () {
+    return api('GET', STOWAGE + '/sites').then(function (v) { return Array.isArray(v) ? v : [] }, function () { return [] })
   }
 
   function loadAll () {
@@ -145,11 +172,12 @@
       api('GET', STOWAGE + '/categories'),
       api('GET', STOWAGE + '/items'),
       loadTasks(),
-      loadEquipment()
+      loadEquipment(),
+      loadSites()
     ]).then(function (r) {
       S._lastRefresh = Date.now()
       S.status = r[0]; S.locations = r[1] || []; S.categories = r[2] || []; S.items = r[3] || []; S.tasks = r[4]
-      S.equipment = r[5]
+      S.equipment = r[5]; S.sites = r[6]
       indexLocations()
     })
   }
@@ -165,7 +193,8 @@
       keep(api('GET', STOWAGE + '/categories'), function (v) { if (Array.isArray(v)) S.categories = v }),
       keep(api('GET', STOWAGE + '/items'), function (v) { if (Array.isArray(v)) S.items = v }),
       keep(loadTasks(), function (v) { S.tasks = v }),
-      keep(loadEquipment(), function (v) { S.equipment = v })
+      keep(loadEquipment(), function (v) { S.equipment = v }),
+      keep(loadSites(), function (v) { S.sites = v })
     ]).then(function () {
       indexLocations()
       if (S.locId && !S._locById[S.locId]) S.locId = null // the picked location was deleted
@@ -721,7 +750,7 @@
       // Maintenance tasks
       h += '<h3>Maintenance tasks that use it</h3><div class="card">' + itemHint(r, 'maintenance_tasks')
       if (S.tasks === null) {
-        h += '<p class="muted small">Maintenance tracker not reachable — skipping task links.</p>'
+        h += '<p class="muted small">' + (S.trackerDenied ? 'Linking tasks needs a Signal K admin login (the maintenance tracker is admin-only).' : 'Maintenance tracker not reachable — skipping task links.') + '</p>'
       } else {
         h += f.links.map(function (l, i) {
           return '<div class="task"><input type="checkbox" data-act="link" data-i="' + i + '" ' + (l.on ? 'checked' : '') + '>' +
@@ -1175,16 +1204,52 @@
     return ''
   }
 
+  // All locations: a tree that starts collapsed (▸ expands, ▾ collapses,
+  // as in Stowage Management), or a flat list of matches while searching.
   function locListHtml () {
     var q = S.locQuery.trim().toLowerCase()
-    var list = S.locations.filter(function (l) { return !q || l._path.toLowerCase().indexOf(q) >= 0 })
-    if (!list.length) return '<div class="loc muted">No matching locations</div>'
-    return list.map(function (l) {
-      var depth = l._path.split(' › ').length - 1
-      return '<div class="loc ' + (S.locId === l.id ? 'sel' : '') + '" data-act="pickloc" data-id="' + esc(l.id) + '" style="padding-left:' + (12 + (q ? 0 : depth * 18)) + 'px">' +
-        '<span class="i">' + (l.type === 'container' ? '📦' : '🗄️') + '</span><div><div>' + esc(l.name) + '</div>' +
-        (depth && q ? '<div class="path">' + esc(l._path) + '</div>' : '') + '</div></div>'
+    if (q) {
+      var list = S.locations.filter(function (l) { return l._path.toLowerCase().indexOf(q) >= 0 })
+      if (!list.length) return '<div class="loc muted">No matching locations</div>'
+      return list.map(function (l) { return locRow(l, 0, false, true) }).join('')
+    }
+    if (!S.locations.length) return '<div class="loc muted">No locations yet</div>'
+    // Ancestors of the picked location, so a collapsed branch shows where it is.
+    var anc = {}; var a = S.locId && S._locById[S.locId]; var guard = 0
+    while (a && a.parent_id && guard++ < 20) { anc[a.parent_id] = 1; a = S._locById[a.parent_id] }
+    function branch (l, depth) {
+      var kids = S._kids[l.id] || []
+      var open = !!S.locOpen[l.id]
+      var h = locRow(l, depth, kids.length ? (open ? 'open' : 'shut') : false, false, anc[l.id], kids.length)
+      if (open) h += kids.map(function (k) { return branch(k, depth + 1) }).join('')
+      return h
+    }
+    if (!multiSite()) return S._roots.map(function (l) { return branch(l, 0) }).join('')
+    var vessel = vesselSiteId()
+    var hasSel = {}; if (S.locId && S._locById[S.locId]) hasSel[S._locById[S.locId].site_id || vessel] = 1
+    return S.sites.map(function (site) {
+      var roots = S._roots.filter(function (l) { return (l.site_id || vessel) === site.id })
+      var key = 'site:' + site.id
+      var open = !!S.locOpen[key]
+      var h = '<div class="loc site ' + (hasSel[site.id] ? 'anc' : '') + '" data-act="loctoggle" data-id="' + esc(key) + '">' +
+        '<span class="fold" aria-hidden="true">' + (roots.length ? (open ? '▾' : '▸') : '') + '</span>' +
+        '<span class="i">' + (site.is_vessel ? '⛵' : '🏠') + '</span><div class="nm">' + esc(site.name) +
+        (roots.length ? '' : ' <span class="cnt">empty</span>') + '</div></div>'
+      if (open) h += roots.map(function (l) { return branch(l, 1) }).join('')
+      return h
     }).join('')
+  }
+
+  // fold: 'open' | 'shut' | false (no children). The ▸/▾ button toggles;
+  // the rest of the row picks the location.
+  function locRow (l, depth, fold, showPath, isAnc, nKids) {
+    return '<div class="loc ' + (S.locId === l.id ? 'sel' : '') + (isAnc ? ' anc' : '') + '" data-act="pickloc" data-id="' + esc(l.id) + '" style="padding-left:' + (4 + depth * 20) + 'px">' +
+      (fold
+        ? '<button class="fold" data-act="loctoggle" data-id="' + esc(l.id) + '" aria-expanded="' + (fold === 'open') + '" aria-label="' + (fold === 'open' ? 'Collapse ' : 'Expand ') + esc(l.name) + '">' + (fold === 'open' ? '▾' : '▸') + '</button>'
+        : '<span class="fold"></span>') +
+      '<span class="i">' + (l.type === 'container' ? '📦' : '🗄️') + '</span><div class="nm"><div>' + esc(l.name) +
+      (fold === 'shut' ? ' <span class="cnt">' + nKids + '</span>' : '') + '</div>' +
+      (showPath && l.parent_id ? '<div class="path">' + esc(l._path) + '</div>' : '') + '</div></div>'
   }
 
   function newLocHtml () {
@@ -1193,7 +1258,9 @@
     return '<div class="card" style="margin-top:12px"><b>New location</b>' +
       '<label class="f">Name</label><input data-bind="newLoc.name" value="' + esc(n.name) + '" placeholder="e.g. Red filter bin">' +
       '<label class="f">Inside</label><select data-bind="newLoc.parent">' +
-      '<option value="">— Nothing (new top-level storage space)</option>' +
+      (multiSite()
+        ? S.sites.map(function (x) { return '<option value="site:' + esc(x.id) + '" ' + (n.parent === 'site:' + x.id ? 'selected' : '') + '>— Nothing (new top-level storage space at ' + esc(x.name) + ')</option>' }).join('')
+        : '<option value="">— Nothing (new top-level storage space)</option>') +
       S.locations.map(function (l) { return '<option value="' + esc(l.id) + '" ' + (n.parent === l.id ? 'selected' : '') + '>' + esc(l._path) + '</option>' }).join('') +
       '</select><div class="row" style="margin-top:10px"><button data-act="cancelloc">Cancel</button><button class="primary" data-act="createloc">Create</button></div></div>'
   }
@@ -1313,15 +1380,29 @@
         if (S.step === 'location') rerender()
       })
     },
-    pickloc: function (el) { S.locId = el.getAttribute('data-id'); rerender() },
-    newloc: function () { S.newLoc = { name: '', parent: S.locId || '' }; rerender() },
+    pickloc: function (el) {
+      var box = document.getElementById('loclist'); var top = box ? box.scrollTop : 0
+      S.locId = el.getAttribute('data-id'); rerender()
+      box = document.getElementById('loclist'); if (box) box.scrollTop = top
+    },
+    loctoggle: function (el) {
+      var id = el.getAttribute('data-id')
+      if (S.locOpen[id]) delete S.locOpen[id]; else S.locOpen[id] = true
+      var box = document.getElementById('loclist'); if (box) box.innerHTML = locListHtml()
+    },
+    newloc: function () { S.newLoc = { name: '', parent: S.locId || (multiSite() ? 'site:' + vesselSiteId() : '') }; rerender() },
     cancelloc: function () { S.newLoc = null; rerender() },
     createloc: function () {
       var n = S.newLoc
       if (!n.name.trim()) return toast('Give the location a name')
-      var body = n.parent ? { name: n.name.trim(), type: 'container', parent_id: n.parent } : { name: n.name.trim(), type: 'storage_space' }
+      var site = /^site:/.test(n.parent) ? n.parent.slice(5) : null
+      var body = n.parent && !site ? { name: n.name.trim(), type: 'container', parent_id: n.parent } : { name: n.name.trim(), type: 'storage_space' }
+      if (site) body.site_id = site
       api('POST', STOWAGE + '/locations', body).then(function (loc) {
-        S.locations.push(loc); indexLocations(); S.locId = loc.id; S.newLoc = null; toast('Created ' + loc.name); rerender()
+        S.locations.push(loc); indexLocations(); S.locId = loc.id; S.newLoc = null
+        var a = loc; var g = 0; while (a && a.parent_id && S._locById[a.parent_id] && g++ < 20) { S.locOpen[a.parent_id] = true; a = S._locById[a.parent_id] }
+        if (multiSite()) S.locOpen['site:' + (a.site_id || site || vesselSiteId())] = true
+        toast('Created ' + loc.name); rerender()
       }).catch(function (e) { toast('Couldn’t create location: ' + e.message) })
     },
     toreview: function () {
@@ -1484,7 +1565,7 @@
     },
     saveeq: function () { saveEquipment() },
     newitem: function () {
-      var keep = { status: S.status, locations: S.locations, categories: S.categories, items: S.items, tasks: S.tasks, locId: S.locId, equipment: S.equipment, kind: S.kind }
+      var keep = { status: S.status, locations: S.locations, sites: S.sites, categories: S.categories, items: S.items, tasks: S.tasks, locId: S.locId, equipment: S.equipment, kind: S.kind }
       var idx = S._locById
       S = freshState(keep); S._locById = idx; S.step = 'capture'; render()
     }
