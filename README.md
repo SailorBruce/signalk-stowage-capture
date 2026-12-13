@@ -143,6 +143,6 @@ Like signalk-stowage-mgmt 1.4.1, this plugin's routes take Signal K's access lev
 
 ## Icon
 
-The app icon is adapted from [signalk-stowage-mgmt](https://github.com/BoatHacks/signalk-stowage-mgmt)'s icon (MIT License, Copyright (c) 2026 Tobias Rosenstock), with the parcel swapped for a camera.
+The app icon is adapted from [signalk-stowage-mgmt](https://github.com/BoatHacks/signalk-stowage-mgmt)'s icon (MIT License, Copyright (c) 2026 Tobias Rosenstock), with the parcel swapped for a teal camera, the squirrel facing left, and viewfinder corners.
 
 MIT
