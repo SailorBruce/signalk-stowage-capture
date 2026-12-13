@@ -141,4 +141,8 @@ Like signalk-stowage-mgmt 1.4.1, this plugin's routes take Signal K's access lev
 - Barcode or QR scanning
 - Adding stock to a split item at a location where it has no placement. Create a separate item, or split it in Stowage Management first.
 
+## Icon
+
+The app icon is adapted from [signalk-stowage-mgmt](https://github.com/BoatHacks/signalk-stowage-mgmt)'s icon (MIT License, Copyright (c) 2026 Tobias Rosenstock), with the parcel swapped for a camera.
+
 MIT
