@@ -881,7 +881,7 @@
     return out.length ? '<div class="hint">' + out.map(function (t) { return '<div>' + checkText(t) + '</div>' }).join('') + '</div>' : ''
   }
 
-  // Copy to the clipboard. The page is served over plain http from shank, where
+  // Copy to the clipboard. The page is served over plain http from the server, where
   // the modern clipboard API is not allowed, so fall back to a hidden textarea.
   function copyText (t) {
     if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t)
@@ -925,11 +925,11 @@
     } else if (d.connected) {
       h += '<div class="small muted">Connected' + (d.email ? ' as ' + esc(d.email) : '') + '. Manuals go to ' +
         (d.folderLink ? '<a href="' + esc(d.folderLink) + '" target="_blank" rel="noopener">' + esc(d.folder) + '</a>' : esc(d.folder || 'the staging folder')) + '.</div>' +
-        '<details class="small"><summary>First time: share the folder</summary><p>Signed in to Drive as ' + esc(d.email || 'the automation account') +
-        ', share <b>' + esc(d.folder || '') + '</b> with your own account as Editor. Then you can move checked manuals into OB44-Toodle-oo/Manuals.</p>' +
+        '<details class="small"><summary>First time: share the folder</summary><p>If ' + esc(d.email || 'the connected account') +
+        ' isn’t your everyday Google account, share <b>' + esc(d.folder || '') + '</b> with your own account as Editor. Then you can move checked manuals wherever you keep them.</p>' +
         '<button class="link" data-act="drivedisconnect">Disconnect Google Drive</button></details>'
     } else if (a.state === 'waiting' && a.url) {
-      h += '<ol class="small"><li><a href="' + esc(a.url) + '" target="_blank" rel="noopener"><b>Open Google sign-in</b></a> and sign in as the automation account (notifications@).</li>' +
+      h += '<ol class="small"><li><a href="' + esc(a.url) + '" target="_blank" rel="noopener"><b>Open Google sign-in</b></a> and sign in with the Google account that should own the manuals.</li>' +
         '<li>Click <b>Allow</b>. The browser then tries to open a 127.0.0.1 page, which won’t load. That’s expected.</li>' +
         '<li>Copy the whole address from the address bar and paste it here:</li></ol>' +
         '<textarea data-bind="drivePaste" placeholder="http://127.0.0.1:53682/?state=…&amp;code=…">' + esc(S.drivePaste || '') + '</textarea>' +
@@ -941,9 +941,9 @@
         if (!d.clientConfigured) {
           h += '<div class="small muted">Not connected. Connecting needs a Google sign-in client of your own (one-time setup), because rclone’s shared one is rate-limited and being retired.</div>' +
             '<details class="small setup" open><summary>Set up the Google client</summary><ol>' +
-            '<li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud console</a>, open your project (toodle-oo-automation).</li>' +
+            '<li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud console</a>, open a project of yours (or create one).</li>' +
             '<li>APIs &amp; Services → Library: enable the <b>Google Drive API</b>.</li>' +
-            '<li>Google Auth Platform → Audience (or OAuth consent screen): user type <b>Internal</b>. Give it a name, such as “shank manuals”.</li>' +
+            '<li>Google Auth Platform → Audience (or OAuth consent screen): user type <b>Internal</b> if you have Google Workspace; otherwise <b>External</b>, then <b>Publish app</b> so the sign-in doesn’t expire after 7 days. Give it a name, such as “Boat manuals”.</li>' +
             '<li>Clients (or Credentials) → Create client → type <b>Desktop app</b>. Copy the client ID and the client secret.</li>' +
             '<li>Signal K admin → Server → Plugin Config → Stowage Capture: paste them into <b>Google OAuth client ID</b> and <b>secret</b>, and Submit.</li>' +
             '<li>Come back here and tap Refresh.</li></ol></details>'
@@ -951,15 +951,15 @@
           // printf + read -rs works in both zsh (the Mac's default shell) and bash;
           // zsh's read -p means something else.
           var cmd = 'printf \'Client secret: \'; read -rs CS; echo; rclone authorize drive "' + d.clientId + '" "$CS" --drive-scope drive.file; unset CS'
-          h += '<div class="small muted">Not connected. Connect it once, from your Mac, so nothing on the boat needs stopping.</div>' +
-            '<ol class="small"><li>Check rclone is installed on the Mac (<code>which rclone</code>; if not, <code>brew install rclone</code>). Then, in Terminal, run this. It asks for the client secret without showing it or saving it in your shell history:' +
+          h += '<div class="small muted">Not connected. Connect it once, from a computer, so nothing on the server needs stopping.</div>' +
+            '<ol class="small"><li>Check rclone is installed on the computer (<code>which rclone</code>; on a Mac, <code>brew install rclone</code>; otherwise see rclone.org). Then, in a terminal, run this. It asks for the client secret without showing it or saving it in your shell history:' +
             '<div class="cmdrow"><code class="cmd">' + esc(cmd) + '</code><button class="small-btn" data-act="copycmd" data-cmd="' + esc(cmd) + '">Copy</button></div></li>' +
-            '<li>Paste the client secret when asked. The browser opens Google’s sign-in. Sign in as the automation account (notifications@) and click <b>Allow</b>.</li>' +
-            '<li>Terminal prints a block of text between <code>---&gt;</code> and <code>&lt;---End paste</code>. Copy it (or everything Terminal printed) and paste it here:</li></ol>' +
+            '<li>Paste the client secret when asked. The browser opens Google’s sign-in. Sign in with the Google account that should own the manuals and click <b>Allow</b>.</li>' +
+            '<li>rclone prints a block of text between <code>---&gt;</code> and <code>&lt;---End paste</code>. Copy it (or everything it printed) and paste it here:</li></ol>' +
             '<textarea data-bind="driveToken" placeholder="{&quot;access_token&quot;:…}">' + esc(S.driveToken || '') + '</textarea>' +
             '<p><button class="primary" data-act="drivetoken">Connect</button></p>'
         }
-        h += '<p class="small"><button class="link" data-act="driveconnect"' + (d.clientConfigured ? '' : ' disabled') + '>Sign in on shank instead</button> <span class="muted">(needs port 53682 free on shank)</span></p>'
+        h += '<p class="small"><button class="link" data-act="driveconnect"' + (d.clientConfigured ? '' : ' disabled') + '>Sign in on the server instead</button> <span class="muted">(needs port 53682 free on the server)</span></p>'
       }
     }
     return h + '</div>'

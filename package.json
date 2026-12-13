@@ -1,7 +1,16 @@
 {
   "name": "signalk-stowage-capture",
-  "version": "0.3.0-beta.3",
+  "version": "0.3.0-beta.4",
   "description": "Snap a photo of a spare part, consumable or piece of equipment: add parts to signalk-stowage-mgmt (optionally linked to maintenance tasks) or equipment to signalk-advanced-maintenance-tracker.",
+  "author": "SailorBruce",
+  "homepage": "https://github.com/SailorBruce/signalk-stowage-capture#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SailorBruce/signalk-stowage-capture.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SailorBruce/signalk-stowage-capture/issues"
+  },
   "main": "plugin/index.js",
   "keywords": [
     "signalk-node-server-plugin",
@@ -10,7 +19,13 @@
   ],
   "signalk": {
     "displayName": "Stowage Capture",
-    "appIcon": "./assets/icons/icon-512.png"
+    "appIcon": "./assets/icons/icon-512.png",
+    "requires": [
+      "signalk-stowage-mgmt"
+    ],
+    "recommends": [
+      "signalk-advanced-maintenance-tracker"
+    ]
   },
   "signalk-plugin-enabled-by-default": false,
   "engines": {
@@ -20,6 +35,7 @@
     "plugin",
     "public",
     "README.md",
+    "LICENSE",
     "LICENSE-signalk-backup-server"
   ],
   "license": "MIT"

@@ -2,11 +2,11 @@
  * Drafting maintenance tasks from confirmed manuals.
  *
  * Once every document on a review card has been marked "Manual looks right"
- * or "Wrong file", shank downloads the confirmed PDFs from Drive, uploads each
+ * or "Wrong file", the server downloads the confirmed PDFs from Drive, uploads each
  * to Anthropic's Files API once (the file ID is kept), and asks Claude to read
  * them with citations on. Claude writes one block per task in a fixed format;
  * the citations attached to each block give the page and the sentence the
- * interval came from. Drafts wait in the pending file until Bruce approves,
+ * interval came from. Drafts wait in the pending file until the owner approves,
  * edits or rejects them in the app; approving is done by the app, which
  * creates the task in the tracker with the user's own session.
  */
@@ -84,7 +84,7 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
     const declined = (card.drafts || []).filter(d => d.status === 'rejected').map(d => d.name)
     const approved = (card.drafts || []).filter(d => d.status === 'approved').map(d => d.name)
     const prompt = [
-      `You are drafting the maintenance schedule for one piece of equipment aboard a cruising boat, for its owner to approve. About the boat: ${vessel()}`,
+      `You are drafting the maintenance schedule for one piece of equipment aboard a cruising boat, for its owner to approve. ${(vessel() || '').trim() ? 'About the boat: ' + vessel().trim() : ''}`,
       `Equipment: ${e.name}${e.brand || e.model ? ` (${[e.brand, e.model].filter(Boolean).join(' ')})` : ''}.`,
       'Read the attached manual(s) and list every recurring maintenance task they give, one task per job.',
       '',

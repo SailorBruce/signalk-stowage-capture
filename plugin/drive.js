@@ -104,7 +104,7 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
         if (m && !urlResolved) {
           urlResolved = true
           // Fetch rclone's URL here to get Google's sign-in URL from its redirect,
-          // so the phone or Mac can open it even though 127.0.0.1 is shank.
+          // so a phone or computer can open it even though 127.0.0.1 is the server.
           extractGoogleAuthUrl(m[1]).then(
             u => { authUrl = u; resolve({ authUrl: u }) },
             e => { log(`could not extract the Google URL (${e.message}); using rclone's`); authUrl = m[1]; resolve({ authUrl: m[1] }) })
@@ -112,7 +112,7 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
         if (/address already in use|bind:/i.test(text) && !urlResolved) {
           urlResolved = true
           authState = 'failed'
-          authError = `rclone could not use port ${AUTH_PORT} on shank: something else is using it (often signalk-backup's container). See the troubleshooting notes.`
+          authError = `rclone could not use port ${AUTH_PORT} on the Signal K server: something else is using it (often signalk-backup's container). See the troubleshooting notes.`
           p.kill()
           reject(new Error(authError))
         }
@@ -140,7 +140,7 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
         if (proc !== p) return
         clearTimeout(authTimer); authTimer = null; proc = null
         authState = 'failed'
-        authError = e.code === 'ENOENT' ? `rclone not found (${rclonePath()}). Install rclone on shank or set its path in the plugin settings.` : e.message
+        authError = e.code === 'ENOENT' ? `rclone not found (${rclonePath()}). Install rclone on the Signal K server or set its path in the plugin settings.` : e.message
         if (!urlResolved) reject(new Error(authError))
       })
     })
@@ -154,7 +154,7 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
 
   // The browser's redirect to http://127.0.0.1:53682/?state=...&code=... fails
   // on the phone or Mac; the user pastes that address and we pass it to rclone,
-  // which is listening on shank.
+  // which is listening on the server.
   async function forwardCallback (callbackUrl) {
     if (authState !== 'waiting') throw new Error('No sign-in in progress. Start again.')
     let u
@@ -271,8 +271,8 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
     } catch (_) { return false }
   }
 
-  // Download a file shank filed earlier. By Drive ID first, which still works
-  // after Bruce moves it out of the staging folder; by path as a fallback.
+  // Download a file the server filed earlier. By Drive ID first, which still works
+  // after the owner moves it out of the staging folder; by path as a fallback.
   async function download (doc, localPath) {
     if (!connected()) throw new Error('Google Drive is not connected')
     if (doc.driveId) {

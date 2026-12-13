@@ -51,7 +51,7 @@ Manuals are filed with [rclone](https://rclone.org) on the server, which must be
 **First, a Google sign-in client of your own.** rclone's shared Google client is rate-limited ("This app has reached its sign-in rate limit") and is being retired during 2026, so the plugin uses your own:
 
 1. In the Google Cloud console, in a project of yours, enable the **Google Drive API**.
-2. Set the OAuth consent screen's user type to **Internal** (Google Workspace), or External and published.
+2. Set the OAuth consent screen's user type to **Internal** if you have Google Workspace. Otherwise choose **External** and then **Publish app**: an unpublished (Testing) app's sign-in expires after 7 days. `drive.file` is a non-sensitive permission, so publishing needs no Google review.
 3. Create an OAuth client of type **Desktop app**.
 4. Paste its client ID and secret into the plugin settings (**Google OAuth client ID** and **secret**).
 
@@ -72,20 +72,36 @@ rclone uses the `drive.file` permission, so the server can only see files and fo
 The sign-in code is adapted from [signalk-backup-server](https://github.com/dirkwa/signalk-backup-server) 0.7.1, Apache License 2.0; see `plugin/drive.js` and `LICENSE-signalk-backup-server`.
 
 
-## Install (on the Signal K server)
+## Requirements
+
+- **Signal K server** 2.31.0 or later for non-admin users (older servers work with an admin login).
+- **[signalk-stowage-mgmt](https://www.npmjs.com/package/signalk-stowage-mgmt)**, required: items are saved there. 1.4.1 or later lets Read/Write users in.
+- **[signalk-advanced-maintenance-tracker](https://www.npmjs.com/package/signalk-advanced-maintenance-tracker)**, recommended: needed for Add equipment, manuals and task links. Without it, Add item still works.
+- **An Anthropic API key**, optional: without one you type the details yourself.
+- **rclone** on the server and a Google account, optional: only for finding and filing manuals.
+
+## Costs
+
+Identification, nameplate reading, manual searches (including Anthropic's per-search web search charge) and task drafting are billed to the API key in the plugin settings. Every user who can capture items, including Read/Write users, uses that key. Set a monthly spend limit in the Anthropic Console, and choose cheaper models in the settings if you want.
+
+## Install
+
+From the Signal K Admin UI: **Appstore → Available**, search for *Stowage Capture* and install. The Appstore also installs Stowage Management if it's missing. Restart Signal K when asked.
+
+### From a tarball (for testing a build)
 
 ```sh
 # after copying the tarball to /tmp on the server (scp keeps the source file's
 # permissions, so let root place it with the right owner):
 sudo install -d -o signalk -g signalk -m 755 /home/signalk/.signalk/local-plugins
-sudo install -o signalk -g signalk -m 644 /tmp/signalk-stowage-capture-0.2.0.tgz /home/signalk/.signalk/local-plugins/
-sudo su signalk -s /bin/bash -c 'cd ~/.signalk && npm install ./local-plugins/signalk-stowage-capture-0.2.0.tgz'
+sudo install -o signalk -g signalk -m 644 /tmp/signalk-stowage-capture-<version>.tgz /home/signalk/.signalk/local-plugins/
+sudo su signalk -s /bin/bash -c 'cd ~/.signalk && npm install ./local-plugins/signalk-stowage-capture-<version>.tgz'
 sudo systemctl restart signalk
 ```
 
 Keep the tarball in `local-plugins`: npm records its path, and later App Store installs fail if it's gone.
 
-Restart Signal K, then enable **Stowage Capture** under *Server → Plugin Config*. The app is at `http://<server>:3000/signalk-stowage-capture/`. On a phone, add it to your home screen.
+Then enable **Stowage Capture** under *Server → Plugin Config*. The app is at `http://<server>:3000/signalk-stowage-capture/`. On a phone, add it to your home screen.
 
 ## Settings
 
@@ -100,8 +116,8 @@ Restart Signal K, then enable **Stowage Capture** under *Server → Plugin Confi
 | Most web searches per manual search | Default 5. Each search is billed by Anthropic. |
 | Google OAuth client ID and secret | Your own Desktop app client (see Connecting Google Drive). Blank uses rclone's shared client, which Google often rate-limits. |
 | rclone command | Default `rclone`. |
-| Google Drive staging folder | Default `advanced-maintenance-tracker-staging`, created by shank in the signed-in account's My Drive. |
-| About the boat | Context so Claude knows which engine or system a part belongs to. |
+| Google Drive staging folder | Default `advanced-maintenance-tracker-staging`, created by the server in the signed-in account's My Drive. |
+| About the boat | Optional, blank by default. A line describing the boat and its main equipment, so Claude knows which engine or system a part belongs to. |
 | Consumable tag name | Default `Consumable`. Created on first use. |
 
 ### Where the API key lives
@@ -141,8 +157,14 @@ Like signalk-stowage-mgmt 1.4.1, this plugin's routes take Signal K's access lev
 - Barcode or QR scanning
 - Adding stock to a split item at a location where it has no placement. Create a separate item, or split it in Stowage Management first.
 
+## Contributing
+
+Issues and pull requests are welcome at [github.com/SailorBruce/signalk-stowage-capture](https://github.com/SailorBruce/signalk-stowage-capture/issues).
+
 ## Icon
 
 The app icon is adapted from [signalk-stowage-mgmt](https://github.com/BoatHacks/signalk-stowage-mgmt)'s icon (MIT License, Copyright (c) 2026 Tobias Rosenstock), with the parcel swapped for a teal camera, the squirrel facing left, and viewfinder corners.
 
-MIT
+## License
+
+MIT, see `LICENSE`. `plugin/drive.js` contains code adapted from signalk-backup-server under the Apache License 2.0, see `LICENSE-signalk-backup-server`.

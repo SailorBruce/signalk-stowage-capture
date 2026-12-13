@@ -2,9 +2,9 @@
  * Manual search and the pending file.
  *
  * One "card" per piece of equipment: Claude searches the web for its manuals,
- * shank downloads each candidate itself, keeps only real PDFs, and files them
- * in the Drive staging folder. Bruce then marks each document "Manual looks
- * right" or "Wrong file" (which moves shank's copy to the Drive trash).
+ * the server downloads each candidate itself, keeps only real PDFs, and files them
+ * in the Drive staging folder. The owner then marks each document "Manual looks
+ * right" or "Wrong file" (which moves the server's copy to the Drive trash).
  * When every document is decided and at least one is confirmed, drafting
  * starts (see drafts.js); the drafts wait on the card for approval.
  *
@@ -194,7 +194,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
     const e = card.equipment
     const prompt = [
       'Find the manufacturer\'s documentation for this piece of equipment aboard a cruising boat, as downloadable PDF files.',
-      `About the boat: ${vessel()}`,
+      (vessel() || '').trim() ? `About the boat: ${vessel().trim()}` : '',
       `Equipment: ${e.name}`,
       e.brand ? `Brand: ${e.brand}` : '',
       e.model ? `Model: ${e.model}` : '',
@@ -307,7 +307,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
     await touch(card)
   }
 
-  // A PDF Bruce adds himself (from the phone), filed the same way.
+  // A PDF the owner adds (from the phone), filed the same way.
   async function addPdf (card, { pdf, type, title: t }) {
     const buf = Buffer.from(String(pdf).replace(/^data:[^,]*,/, ''), 'base64')
     if (buf.subarray(0, 1024).indexOf('%PDF') < 0) throw Object.assign(new Error('That file is not a PDF'), { status: 400 })
@@ -360,7 +360,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
   }
 
   // Move the card's loose documents into a folder named for the equipment.
-  // A file Bruce has already moved out of staging is left alone.
+  // A file the owner has already moved out of staging is left alone.
   async function consolidate (card) {
     const base = baseName(card.equipment)
     card.folder = base

@@ -22,7 +22,9 @@ const DEFAULT_EQUIPMENT_MODEL = 'claude-opus-5-5'
 // Fields Claude may attach a check to when identifying an item.
 const ITEM_CHECK_FIELDS = ['name', 'quantity', 'part_number', 'expires_at', 'location', 'tags', 'maintenance_tasks', 'other']
 const VERSION = require('../package.json').version
-const DEFAULT_VESSEL = 'Outbound 44 sailboat "Toodle-oo": Yanmar 4JH3-TE main engine with KM4A gearbox, NextWave generator, watermaker, two DC fridges, Espar heater, windlass, Tohatsu 20 HP dinghy outboard.'
+// Blank by default: each owner describes their own boat in the settings.
+const DEFAULT_VESSEL = ''
+const vesselLine = v => (v || '').trim() ? `About the boat: ${v.trim()}` : ''
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 const MAX_BODY = 25 * 1024 * 1024
 const MAX_PDF_BODY = 90 * 1024 * 1024 // a manual added from the phone, base64
@@ -135,7 +137,7 @@ module.exports = function (app) {
         type: 'string',
         title: 'About the boat',
         default: DEFAULT_VESSEL,
-        description: 'Gives Claude context so it can tell which engine/system a part belongs to.'
+        description: 'Optional. Gives Claude context so it can tell which engine or system a part belongs to, e.g. "40 ft sailboat: Yanmar 3YM30 main engine, Onan 4 kW generator, Spectra watermaker, Webasto heater, 9.9 HP dinghy outboard."'
       },
       consumableCategory: {
         type: 'string',
@@ -464,7 +466,7 @@ module.exports = function (app) {
 
     const ctx = [
       'You are cataloguing spare parts, consumables and supplies aboard a cruising boat.',
-      `About the boat: ${options.vesselContext ?? DEFAULT_VESSEL}`,
+      vesselLine(options.vesselContext ?? DEFAULT_VESSEL),
       'Identify the item in the photo(s) and call record_item.',
       roles.length ? 'The photos, in order: ' + roles.map((r, i) => `${i + 1}. ${r}`).join('; ') + '. Read part numbers from the close-up.' : '',
       hint ? `The owner adds: "${hint}"` : '',
@@ -652,7 +654,7 @@ module.exports = function (app) {
     const order = images.map((_, i) => `Photo ${i + 1}: ${roles[i] || 'another view'}`).join('\n')
     const ctx = [
       'You are recording installed equipment aboard a cruising boat for its maintenance tracker.',
-      `About the boat: ${options.vesselContext ?? DEFAULT_VESSEL}`,
+      vesselLine(options.vesselContext ?? DEFAULT_VESSEL),
       'The photos, in order:',
       order,
       'First transcribe the nameplate in full (plate_text), then fill in the other fields from it and from the photos.',
