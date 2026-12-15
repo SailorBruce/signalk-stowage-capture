@@ -1,6 +1,6 @@
 {
   "name": "signalk-stowage-capture",
-  "version": "0.3.0-beta.4",
+  "version": "0.3.0-beta.5",
   "description": "Snap a photo of a spare part, consumable or piece of equipment: add parts to signalk-stowage-mgmt (optionally linked to maintenance tasks) or equipment to signalk-advanced-maintenance-tracker.",
   "author": "SailorBruce",
   "homepage": "https://github.com/SailorBruce/signalk-stowage-capture#readme",

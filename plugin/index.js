@@ -15,6 +15,8 @@
  *   POST /identify            -> structured suggestion for one item
  *   POST /identify-equipment  -> nameplate reading for one piece of equipment
  *   POST /read-plate          -> second, close-up read of a cropped nameplate
+ *   POST /media               -> store a JPEG for a maintenance log note
+ *   GET  /media/:id           -> serve a stored JPEG
  */
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
@@ -33,6 +35,7 @@ const DEFAULT_STAGING = 'advanced-maintenance-tracker-staging'
 const { createDrive } = require('./drive')
 const { createManuals } = require('./manuals')
 const { createDrafts } = require('./drafts')
+const { createMedia } = require('./media')
 const DEFAULT_DRAFT_MODEL = 'claude-opus-5-5'
 const MAX_IMAGES = 4
 
@@ -68,6 +71,7 @@ module.exports = function (app) {
   let options = {}
   let drive = null
   let manuals = null
+  let media = null
 
   plugin.schema = {
     type: 'object',
@@ -154,6 +158,7 @@ module.exports = function (app) {
   plugin.start = function (opts) {
     options = opts || {}
     const dataDir = app.getDataDirPath()
+    media = createMedia({ dataDir, log: m => app.debug(m) })
     drive = createDrive({
       dataDir,
       log: m => app.debug(m),
@@ -309,6 +314,24 @@ module.exports = function (app) {
       return true
     }
     const fail = (res, e) => res.status(e.status || 500).json({ error: e.message })
+
+    // Photos for maintenance log notes (see media.js). Reading needs a
+    // read-only login, like the tracker itself; storing needs read/write.
+    router.get('/media/:id', (req, res) => {
+      const f = media && media.file(req.params.id)
+      if (!f) return res.status(404).json({ error: 'Not found' })
+      res.set('Cache-Control', 'private, max-age=31536000, immutable')
+      res.type('image/jpeg').sendFile(f)
+    })
+    router.post('/media', async (req, res) => {
+      if (!media) return res.status(503).json({ error: 'Plugin not started' })
+      try {
+        const body = await readJson(req)
+        res.status(201).json(media.put(body.image))
+      } catch (e) {
+        res.status(e.status || 500).json({ error: e.message })
+      }
+    })
 
     router.get('/drive', (req, res) => { if (ready(res)) res.json(drive.status()) })
     router.post('/drive/connect', async (req, res) => {
