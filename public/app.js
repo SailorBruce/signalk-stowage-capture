@@ -130,7 +130,14 @@
   // Read/Write users in. A signed-in non-admin then gets 401/403 from the
   // tracker only: carry on without it. (Not signed in at all, the Stowage
   // Management calls fail too and bring up the sign-in screen.)
-  function trackerDown (e) { S.trackerDenied = isAuth(e); return null }
+  function trackerDown (e) {
+    S.trackerDenied = isAuth(e)
+    if (S.trackerDenied && !S.who) {
+      // Who is signed in, to say so on the Add equipment tab.
+      api('GET', '/skServer/loginStatus').then(function (r) { S.who = r || null; if (S.step === 'capture') rerender() }, function () {})
+    }
+    return null
+  }
 
   function loadTasks () {
     var all = []
@@ -515,7 +522,11 @@
     capture: function () {
       var eq = S.kind === 'equipment'
       var h = ''
-      if (S.equipment) {
+      // The switch shows whenever the capture plugin is running. Add equipment
+      // also needs the maintenance tracker; when it can't be reached (or only
+      // accepts admins), say so on that tab rather than hiding the choice.
+      var canEq = !!S.equipment
+      if (canEq || (S.status && !S.status.missing)) {
         h += '<div class="chips kind">' +
           '<span class="chip ' + (eq ? 'off' : '') + '" data-act="kind" data-k="item">📦 Add item</span>' +
           '<span class="chip ' + (eq ? '' : 'off') + '" data-act="kind" data-k="equipment">⚙️ Add equipment</span></div>'
@@ -525,6 +536,13 @@
           (S.status.review ? ' (' + S.status.review + ')' : '') + '</button></p>'
       }
       h += eq ? '<h2>Photograph the equipment</h2>' : '<h2>Photograph the item</h2>'
+      if (eq && !canEq) {
+        h += S.trackerDenied
+          ? '<div class="banner warn">Adding equipment needs a Signal K admin login, because the maintenance tracker only accepts admins' +
+            (S.who && S.who.username ? '. You’re signed in as <b>' + esc(S.who.username) + '</b>' + (S.who.userLevel ? ' (' + esc(S.who.userLevel) + ')' : '') : '') +
+            '.<p><button data-act="switchuser">Sign in as another user</button></p></div>'
+          : '<div class="banner warn">The maintenance tracker isn’t reachable, so equipment can’t be added right now. Check that it’s enabled in Signal K, then <button class="link" data-act="retry">try again</button>.</div>'
+      }
       if (S.status && S.status.missing) h += '<div class="banner warn">The capture plugin isn’t enabled — you can still add items, but without automatic identification.</div>'
       else if (S.status && !S.status.configured) h += '<div class="banner warn">No Anthropic API key set in the plugin settings, so you’ll fill in the details yourself.</div>'
 
@@ -537,8 +555,8 @@
         '<input class="hidden-input" id="lib" type="file" accept="image/*" multiple data-file>'
       if (S.status && S.status.version) h += '<p class="small muted center version">Stowage Capture v' + esc(S.status.version) + '</p>'
       h += eq
-        ? footer('<button data-act="eqmanual">Skip photo</button>',
-          '<button class="primary" data-act="toeq" ' + (S.photos.length && !S.busy ? '' : 'disabled') + '>Next: confirm</button>')
+        ? footer('<button data-act="eqmanual" ' + (canEq ? '' : 'disabled') + '>Skip photo</button>',
+          '<button class="primary" data-act="toeq" ' + (S.photos.length && !S.busy && canEq ? '' : 'disabled') + '>Next: confirm</button>')
         : footer('<button data-act="manual">Skip photo</button>',
           '<button class="primary" data-act="tolocation" ' + (S.photos.length && !S.busy ? '' : 'disabled') + '>Next: location</button>')
       return h
@@ -1358,6 +1376,12 @@
 
   var ACTIONS = {
     retry: function () { S.step = 'loading'; render(); start() },
+    // Sign out of Signal K so another account (an admin) can sign in.
+    switchuser: function () {
+      api('PUT', '/signalk/v1/auth/logout').catch(function () {}).then(function () {
+        S.who = null; S.trackerDenied = false; S.step = 'login'; render()
+      })
+    },
     login: function () {
       var u = document.getElementById('lu').value, p = document.getElementById('lp').value
       api('POST', '/signalk/v1/auth/login', { username: u, password: p, rememberMe: true })
