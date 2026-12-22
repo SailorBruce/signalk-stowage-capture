@@ -18,6 +18,7 @@ Getting ready for the Signal K App Store.
 - Longer answer limits, because newer models count their thinking toward them. A drafting answer that is cut off now says so, instead of reporting that the manuals have no maintenance.
 - Every setting has a default, and the plugin starts with a minimal app object, as test harnesses use.
 - Tests: `npm test` runs the unit tests with Node's built-in test runner (plugin lifecycle and access levels, routes, cleaning Claude's answers, Drive filing, drafting, the photo store, the Drive sign-in), and `npm run test:integration` checks a running server. They ship in the package.
+- Claude's notes, task descriptions and quotes no longer stop mid-word when they are long; they end at a sentence or with "…". A PDF you add gets a clean title from its file name.
 - Six screenshots, in the README and the App Store listing.
 - Signal K plugin CI on every push, CHANGELOG.md, and README badges.
 

@@ -20,6 +20,7 @@ const UNITS = ['days', 'weeks', 'months', 'years']
 const MAX_PDF_FOR_INLINE = 20 * 1024 * 1024
 
 const { NO_TIMINGS } = require('./timings')
+const { clip } = require('./text')
 
 function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, uploadFile, draftModel, vessel, log, error }) {
   const tmpDir = path.join(dataDir, 'tmp')
@@ -194,12 +195,12 @@ function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, upload
         hoursPath: hours ? hoursPath : null,
         parts,
         similar,
-        why: field('Why').replace(/[[\]]/g, '').slice(0, 300),
-        description: field('Description').replace(/[[\]]/g, '').slice(0, 600),
+        why: clip(field('Why').replace(/[[\]]/g, ''), 300),
+        description: clip(field('Description').replace(/[[\]]/g, ''), 600),
         docId: doc ? doc.id : null,
         docTitle: doc ? doc.title : null,
         page: c && c.start_page_number ? c.start_page_number : null,
-        quote: c && c.cited_text ? String(c.cited_text).replace(/\s+/g, ' ').trim().slice(0, 300) : null,
+        quote: c && c.cited_text ? clip(String(c.cited_text).replace(/\s+/g, ' '), 300) : null,
         status: 'pending'
       }
       d.fullDescription = taskDescription(d)
@@ -210,7 +211,7 @@ function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, upload
 
   function noTasksReason (text) {
     const m = /NO TASKS:\s*(.+)/i.exec(text || '')
-    return m ? m[1].trim().slice(0, 300) : null
+    return m ? clip(m[1], 300) : null
   }
 
   return { draft, parse }

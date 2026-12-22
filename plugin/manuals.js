@@ -23,6 +23,7 @@ const MAX_PDF_BYTES = 150 * 1024 * 1024
 const KEEP_DAYS = 30
 
 const { NO_TIMINGS } = require('./timings')
+const { clip, pdfTitle } = require('./text')
 
 function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMINGS, searchModel, maxDocs, maxSearches, vessel, log, error }) {
   const file = path.join(dataDir, 'pending-equipment.json')
@@ -37,6 +38,12 @@ function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMING
     list.forEach(c => {
       if (c.state === 'searching') { c.state = 'error'; c.error = 'The search was interrupted (Signal K restarted). Search again.' }
       if (c.draftState === 'drafting') { c.draftState = 'error'; c.draftError = 'Drafting was interrupted (Signal K restarted). Draft again.'; settle(c) }
+    })
+    // Before 0.4.0-beta.8, notes stopped dead at 600 characters and a PDF you
+    // added could keep "pdf" on the end of its title.
+    list.forEach(c => {
+      if (c.notes && c.notes.length === 600) c.notes = clip(c.notes, 599)
+      for (const d of c.docs || []) if (d.publisher === 'Added by you') d.title = pdfTitle(d.title)
     })
     const cutoff = Date.now() - KEEP_DAYS * 86400000
     return list.filter(c => !(c.state === 'done' && Date.parse(c.updated) < cutoff))
@@ -211,6 +218,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMING
       'Prefer the manufacturer\'s own site. Only include a document that is for this exact model or a model range that clearly includes it.',
       'Only include direct links to PDF files (the URL itself should return the PDF), not product pages.',
       `At most ${maxDocs()} documents, best first. If there are none, return an empty list and say why in notes.`,
+      'Keep notes to three short sentences: what is missing, and anything the owner should check.',
       card.docs.length ? 'Already found, so do not return these again (look for other documents):\n' +
         card.docs.map(d => `- ${d.title} (${d.type})${d.url ? ' ' + d.url : ''}`).join('\n') : '',
       card.searchHint ? `The owner asks you to look for: "${card.searchHint}"` : '',
@@ -251,9 +259,9 @@ function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMING
         url: String(d.url),
         publisher: d.publisher ? String(d.publisher).slice(0, 100) : null,
         is_manufacturer: !!d.is_manufacturer,
-        fits_reason: d.fits_reason ? String(d.fits_reason).slice(0, 300) : null
+        fits_reason: d.fits_reason ? clip(d.fits_reason, 300) : null
       }))
-    return { documents: docs, notes: obj.notes ? String(obj.notes).slice(0, 600) : null }
+    return { documents: docs, notes: obj.notes ? clip(obj.notes, 1000) : null }
   }
 
   // ----- downloads -----
@@ -342,7 +350,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMING
       const up = await drive.upload(tmp, rel)
       card.docs.push({
         id: crypto.randomUUID(),
-        title: String(t || title(docType)).slice(0, 200),
+        title: pdfTitle(t).slice(0, 200) || title(docType),
         type: docType,
         publisher: 'Added by you',
         manufacturer: false,

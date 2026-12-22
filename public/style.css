@@ -116,6 +116,7 @@ label.link { color: var(--accent); cursor: pointer; text-decoration: underline; 
 /* Review manuals */
 .small-btn { padding: 8px 12px; font-size: 14px; }
 .mcard .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.mcard .row > .badge { flex: 0 0 auto; }
 .mcard .doc { border-top: 1px solid var(--line); padding: 10px 0; }
 .mcard .doc:first-of-type { margin-top: 8px; }
 .mcard .btns { display: flex; gap: 8px; margin: 8px 0 0; }

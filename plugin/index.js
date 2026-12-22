@@ -41,6 +41,7 @@ const MAX_BODY = 25 * 1024 * 1024
 const MAX_PDF_BODY = 90 * 1024 * 1024 // a manual added from the phone, base64
 const DEFAULT_STAGING = 'advanced-maintenance-tracker-staging'
 const { createDrive } = require('./drive')
+const { clip } = require('./text')
 const { createManuals } = require('./manuals')
 const { createDrafts } = require('./drafts')
 const { createMedia } = require('./media')
@@ -894,7 +895,7 @@ module.exports = function (app) {
     return arr(list).filter(c => c && typeof c.note === 'string' && c.note.trim()).map(c => ({
       field: fields.includes(c.field) ? c.field : 'other',
       action: c.action === 'verify' ? 'verify' : 'info',
-      note: c.note.trim().slice(0, 200)
+      note: clip(c.note, 200)
     })).filter(c => { const k = c.field + '|' + c.note.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true }).slice(0, 6)
   }
 

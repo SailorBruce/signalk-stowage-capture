@@ -139,3 +139,12 @@ test('approving records the intervals as edited, including hours only', async (t
   await manuals.draftApproved(c, c.drafts[1], { taskSlug: 'b' })
   assert.deepEqual([c.drafts[1].every, c.drafts[1].hours], [{ value: 1, unit: 'years' }, 250], 'unchanged without edits')
 })
+
+test('cards saved by earlier versions get tidied titles and notes', (t) => {
+  const notes = ('No installation manual was found. '.repeat(30)).slice(0, 600)
+  const doc = (title, publisher) => ({ id: title, title, publisher, status: 'confirmed' })
+  const { manuals } = make(t, [card({ notes, docs: [doc('Yanmar 4JH3-Service Manualpdf', 'Added by you'), doc('Guide to pdf', 'Yanmar')] })])
+  const c = manuals.get('c1')
+  assert.match(c.notes, /found\.$/)
+  assert.deepEqual(c.docs.map(d => d.title), ['Yanmar 4JH3-Service Manual', 'Guide to pdf'], "only the owner's own files")
+})
