@@ -149,3 +149,6 @@ details.setup ol { padding-left: 18px; }
 .mcard .draft .edit .row2 { display: flex; gap: 8px; }
 .mcard .draft .edit .row2 > * { flex: 1; }
 .mcard .lookfor { margin-top: 10px; }
+.scroll { overflow-x: auto; }
+table.timings { border-collapse: collapse; font-size: 13px; width: 100%; }
+table.timings th, table.timings td { text-align: left; padding: 5px 8px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }

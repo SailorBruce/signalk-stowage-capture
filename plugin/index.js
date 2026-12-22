@@ -15,6 +15,7 @@
  *   POST /identify            -> structured suggestion for one item
  *   POST /identify-equipment  -> nameplate reading for one piece of equipment
  *   POST /read-plate          -> second, close-up read of a cropped nameplate
+ *   GET  /timings             -> how long each kind of Claude call takes
  *   POST /media               -> store a JPEG for a maintenance log note
  *   GET  /media/:id           -> serve a stored JPEG
  */
@@ -43,6 +44,8 @@ const { createDrive } = require('./drive')
 const { createManuals } = require('./manuals')
 const { createDrafts } = require('./drafts')
 const { createMedia } = require('./media')
+const { createTimings, NO_TIMINGS } = require('./timings')
+const EFFORTS = ['low', 'medium', 'high']
 
 const RCLONE_HELP = 'Only for finding manuals and filing them in Google Drive. rclone is a separate program (rclone.org) that the App Store can\'t install: see "Finding manuals: what you need" in the README. Leave as rclone if it is on the server\'s PATH, or give its full path, e.g. /home/node/.signalk/bin/rclone in the Docker image.'
 const MAX_IMAGES = 4
@@ -82,6 +85,7 @@ module.exports = function (app) {
 
   let options = {}
   let drive = null
+  let timings = NO_TIMINGS
   let runCount = 0 // bumped by start and stop, so late async results are dropped
   let manuals = null
   let media = null
@@ -177,6 +181,7 @@ module.exports = function (app) {
     const dataDir = typeof app.getDataDirPath === 'function'
       ? app.getDataDirPath()
       : require('path').join(require('os').tmpdir(), 'signalk-stowage-capture')
+    timings = createTimings({ dataDir, version: VERSION, log: m => app.debug(m) })
     media = createMedia({ dataDir, log: m => app.debug(m) })
     drive = createDrive({
       dataDir,
@@ -193,6 +198,7 @@ module.exports = function (app) {
       anthropic,
       uploadFile,
       draftModel: carefulModel,
+      timings,
       vessel: () => options.vesselContext ?? DEFAULT_VESSEL,
       log: m => app.debug(m),
       error: m => app.error(m)
@@ -203,6 +209,7 @@ module.exports = function (app) {
       anthropic,
       drafts,
       searchModel: carefulModel,
+      timings,
       maxDocs: () => clampInt(options.maxDocs, 1, 8, 4),
       maxSearches: () => clampInt(options.maxSearches, 1, 15, 5),
       vessel: () => options.vesselContext ?? DEFAULT_VESSEL,
@@ -320,7 +327,8 @@ module.exports = function (app) {
           equipment: arr(body.equipment).slice(0, 500),
           tags: arr(body.tags).map(String).slice(0, 300),
           items: arr(body.items).slice(0, 1000),
-          roles: arr(body.roles).map(String).slice(0, MAX_IMAGES)
+          roles: arr(body.roles).map(String).slice(0, MAX_IMAGES),
+          effort: EFFORTS.includes(body.effort) ? body.effort : undefined
         })
         res.json(result)
       } catch (e) {
@@ -342,12 +350,14 @@ module.exports = function (app) {
       const images = (Array.isArray(body.images) ? body.images : body.image ? [body.image] : []).slice(0, MAX_IMAGES)
       if (!images.length) return res.status(400).json({ error: 'images[] is required' })
       try {
-        res.json(await readPlate({ images, hint: String(body.hint || '').slice(0, 500) }))
+        res.json(await readPlate({ images, hint: String(body.hint || '').slice(0, 500), effort: EFFORTS.includes(body.effort) ? body.effort : undefined }))
       } catch (e) {
         app.error(`read-plate failed: ${e.message}`)
         res.status(502).json({ error: e.message })
       }
     })
+
+    router.get('/timings', (req, res) => res.json({ version: VERSION, steps: timings.summary() }))
 
     // ----- Google Drive connection -----
     const ready = (res) => {
@@ -562,14 +572,10 @@ module.exports = function (app) {
 
     content.push({ type: 'text', text: ctx })
 
-    const res = await fetch(ANTHROPIC_URL, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': apiKey(),
-        'anthropic-version': '2023-06-01'
-      },
-      body: JSON.stringify({
+    const timer = timings.start('add item', { model: model() })
+    let data
+    try {
+      data = await anthropic({
         model: model(),
         max_tokens: MAX_TOKENS_PHOTO,
         tools: [TOOL],
@@ -579,14 +585,9 @@ module.exports = function (app) {
         tool_choice: { type: 'auto' },
         messages: [{ role: 'user', content }]
       })
-    })
-    const text = await res.text()
-    if (!res.ok) {
-      let msg = text
-      try { msg = JSON.parse(text).error.message } catch (_) {}
-      throw new Error(`Anthropic API ${res.status}: ${String(msg).slice(0, 300)}`)
-    }
-    const data = JSON.parse(text)
+      timer.add(data.usage)
+      timer.end(true)
+    } catch (e) { timer.end(false); throw e }
     const block = (data.content || []).find(b => b.type === 'tool_use' && b.name === 'record_item')
     let input = block && block.input
     if (!input) input = jsonFromText((data.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n'))
@@ -653,6 +654,10 @@ module.exports = function (app) {
     nameplate_details: { type: ['string', 'null'], description: 'Other ratings on the plate: voltage, current, power, capacity, pressure, date of manufacture.' }
   }
   const PLATE_KEYS = Object.keys(PLATE_PROPS)
+  // The first look leaves the full transcription and ratings to the close-up
+  // read, so it has less to write and finishes sooner.
+  const FIRST_LOOK_KEYS = ['brand', 'model', 'serial_number', 'serial_status']
+  const FIRST_LOOK_PROPS = Object.fromEntries(FIRST_LOOK_KEYS.map(k => [k, PLATE_PROPS[k]]))
 
   // Short, field-specific checks instead of one paragraph of notes, so the app
   // can show a small hint next to the field that needs looking at.
@@ -679,10 +684,10 @@ module.exports = function (app) {
   const EQUIPMENT_SCHEMA = {
     type: 'object',
     additionalProperties: false,
-    required: PLATE_KEYS.concat(['plate_views',
+    required: FIRST_LOOK_KEYS.concat(['plate_views',
       'name', 'description', 'purchase_date', 'existing_tags', 'new_tags', 'match_equipment_slug',
       'match_reason', 'spare_item_id', 'confidence', 'checks']),
-    properties: Object.assign({}, PLATE_PROPS, {
+    properties: Object.assign({}, FIRST_LOOK_PROPS, {
       plate_views: {
         type: 'array',
         description: 'Every photo that shows part of the nameplate or label, with the label\'s bounding box in that photo as fractions of its width and height (0 to 1). ' +
@@ -721,7 +726,7 @@ module.exports = function (app) {
     properties: Object.assign({}, PLATE_PROPS, { checks: CHECKS_PROP })
   }
 
-  async function identifyEquipment ({ images, hint, equipment, tags, items, roles }) {
+  async function identifyEquipment ({ images, hint, equipment, tags, items, roles, effort }) {
     const content = imageBlocks(images)
     const order = images.map((_, i) => `Photo ${i + 1}: ${roles[i] || 'another view'}`).join('\n')
     const ctx = [
@@ -729,7 +734,8 @@ module.exports = function (app) {
       vesselLine(options.vesselContext ?? DEFAULT_VESSEL),
       'The photos, in order:',
       order,
-      'First transcribe the nameplate in full (plate_text), then fill in the other fields from it and from the photos.',
+      'Say what the equipment is, where its nameplate or label is, and whether it is already recorded. A separate close-up read transcribes the plate, ' +
+        'so don\'t write it out: give only the brand, model and serial number, and leave checks about hard-to-read characters to that read.',
       PLATE_GUIDE,
       'The label may wrap around the unit, with different fields visible in different photos: combine them. ' +
         'List every photo showing part of the label in plate_views, with its box, so close-ups can be cut from the full-size photos for a second read.',
@@ -753,15 +759,15 @@ module.exports = function (app) {
     ].join('\n')
     content.push({ type: 'text', text: ctx })
 
-    const t0 = Date.now()
-    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: MAX_TOKENS_EQUIPMENT, model: model() })
+    const { obj: r, timing } = await claudeJson({ step: 'first look', content, schema: EQUIPMENT_SCHEMA, maxTokens: MAX_TOKENS_EQUIPMENT, model: model(), effort })
     const out = sanitizeEquipment(r, { equipment, tags, items, photos: images.length })
-    out.elapsed_ms = Date.now() - t0
+    out.elapsed_ms = timing.ms
+    out.output_tokens = timing.output_tokens
     app.debug(`identify-equipment: ${model()} in ${out.elapsed_ms} ms`)
     return out
   }
 
-  async function readPlate ({ images, hint }) {
+  async function readPlate ({ images, hint, effort = 'high' }) {
     const content = imageBlocks(images)
     content.push({
       type: 'text',
@@ -774,11 +780,11 @@ module.exports = function (app) {
         hint ? `The owner adds: "${hint}"` : ''
       ].join('\n')
     })
-    const t0 = Date.now()
-    const r = await claudeJson({ content, schema: PLATE_SCHEMA, maxTokens: MAX_TOKENS_PHOTO, model: carefulModel(), effort: 'high' })
+    const { obj: r, timing } = await claudeJson({ step: 'nameplate close-up', content, schema: PLATE_SCHEMA, maxTokens: MAX_TOKENS_PHOTO, model: carefulModel(), effort })
     const out = plateFields(r)
     out.checks = cleanChecks(r.checks)
-    out.elapsed_ms = Date.now() - t0
+    out.elapsed_ms = timing.ms
+    out.output_tokens = timing.output_tokens
     app.debug(`read-plate: ${carefulModel()} in ${out.elapsed_ms} ms`)
     return out
   }
@@ -851,7 +857,14 @@ module.exports = function (app) {
    * (output_config.format). If the API or model refuses that parameter, ask
    * again with the schema in the prompt and take the JSON from the text.
    */
-  async function claudeJson ({ content, schema, maxTokens, model: useModel, effort }) {
+  async function claudeJson ({ step, ...call }) {
+    const timer = timings.start(step, { model: call.model || model(), effort: call.effort })
+    try {
+      const obj = await askJson(call, timer)
+      return { obj, timing: timer.end(true) }
+    } catch (e) { timer.end(false); throw e }
+  }
+  async function askJson ({ content, schema, maxTokens, model: useModel, effort }, timer) {
     const base = { model: useModel || model(), max_tokens: maxTokens, messages: [{ role: 'user', content }] }
     let data
     try {
@@ -865,6 +878,7 @@ module.exports = function (app) {
       })
       data = await anthropic({ ...base, messages: [{ role: 'user', content: fallback }] })
     }
+    timer.add(data.usage)
     const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n')
     const obj = parseJsonObject(text)
     if (!obj) {

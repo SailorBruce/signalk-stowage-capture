@@ -9,6 +9,7 @@
   var README = 'https://github.com/SailorBruce/signalk-stowage-capture'
   var STOWAGE = '/plugins/signalk-stowage-mgmt'
   var TRACKER = '/plugins/signalk-advanced-maintenance-tracker/api'
+  var PLATE_EDGE = 2576 // px, long edge for nameplate close-ups (the most Claude uses)
   var AI_EDGE = 1568 // px, long edge sent to Claude and stored as attachment
   var THUMB = 400 // px, square thumbnail
   var MAX_PHOTOS = 4
@@ -226,6 +227,18 @@
     })
   }
 
+  // For Add equipment the reload starts with the first photo, so it is usually
+  // done by the time Next is tapped. Reuse it if it is less than a minute old.
+  var early = null
+  function refreshEarly () { if (!early || Date.now() - early.at > 60000) early = { at: Date.now(), done: refreshInventory() } }
+  function recentInventory () {
+    var e = early; early = null
+    if (!e || Date.now() - e.at >= 60000) return refreshInventory()
+    // The equipment list is small and decides "you already have this": always
+    // take it fresh, so a record deleted a moment ago isn't matched.
+    return e.done.then(loadEquipment).then(function (v) { if (v) S.equipment = v })
+  }
+
   // Coming back to the app after a while (it is often left open on the phone):
   // refresh in the background, and redraw only on screens nothing is typed on.
   document.addEventListener('visibilitychange', function () {
@@ -300,6 +313,7 @@
     if (all.length > room) toast('Added ' + room + ' of ' + all.length + ': ' + MAX_PHOTOS + ' photos is the most per capture')
     if (!list.length) return
     S.busy = true; render()
+    if (S.kind === 'equipment') refreshEarly()
     var chain = Promise.resolve()
     list.forEach(function (f) {
       chain = chain.then(function () {
@@ -340,43 +354,86 @@
     })
   }
 
+  // Two reads at the same time: the quick model looks at all the photos (what it
+  // is, where the label is, duplicates), while the careful model reads the
+  // nameplate from the photos taken as close-ups. If those didn't show the
+  // serial number clearly, the label is cut from the full-size photos where the
+  // first look found it, and read again.
+  var readRun = 0
   function identifyEquipment () {
     if (!S.status || !S.status.configured) { S.ai = { state: 'off' }; initEqForm(); return }
-    S.ai = { state: 'pending' }
+    var run = ++readRun, photos = S.photos.slice(), hint = S.hint, t0 = Date.now()
+    function current () { return run === readRun }
+    var VND = { contentType: 'application/vnd.stowage-capture+json' }
     var payload = {
-      images: S.photos.map(function (p) { return p.uri }),
-      hint: S.hint,
+      images: photos.map(function (p) { return p.uri }),
+      hint: hint,
       equipment: (S.equipment || []).map(function (e) {
         return { slug: e.slug, name: e.name, brand: e.brand, model: e.model, serial_number: e.serial_number }
       }),
       tags: equipmentTags(),
       items: S.items.map(function (i) { return { id: i.id, name: i.name } }),
-      roles: S.photos.map(function (p, i) { return EQ_ROLES[i] })
+      roles: photos.map(function (p, i) { return EQ_ROLES[i] })
     }
-    var VND = { contentType: 'application/vnd.stowage-capture+json' }
-    api('POST', CAPTURE + '/identify-equipment', payload, VND).then(function (r) {
-      // The serial number is always read by the close-up model when a label
-      // was found, from every photo showing part of it (a label wrapped round a
-      // cylinder is spread over several). A small label is cut from the
-      // full-size original; a photo that is mostly label is sent as it is.
-      var views = (r.plate_views || []).filter(function (v) { return S.photos[v.photo - 1] })
-      if (!views.length) return r
-      S.ai = { state: 'pending', stage: 'closeup', views: views.length }
-      if (S.step === 'eqreview' && !S.eqForm) render()
-      return Promise.all(views.map(function (v) {
-        var photo = S.photos[v.photo - 1], b = v.box
-        var area = b ? (b.right - b.left) * (b.bottom - b.top) : 1
-        return b && photo.file && area < 0.5 ? cropPlate(photo.file, b) : photo.uri
-      }))
-        .then(function (imgs) { return api('POST', CAPTURE + '/read-plate', { images: imgs, hint: S.hint }, VND) })
-        .then(function (close) { return mergePlate(r, close) }, function (e) { r.closeup = 'failed: ' + e.message; return r })
+    S.ai = { state: 'pending' }
+    S.readReq = { first: payload, plate: null } // kept for "Compare reading speed"
+    function readPlate (images) {
+      if (current()) S.readReq.plate = { images: images, hint: hint }
+      return api('POST', CAPTURE + '/read-plate', { images: images, hint: hint }, VND)
+    }
+    function failed (e) { return { error: e.message } }
+
+    var early = photos.length > 1
+      ? Promise.all(photos.slice(1).map(closeUpImage)).then(readPlate).catch(failed)
+      : Promise.resolve(null)
+    var firstMs
+    var first = api('POST', CAPTURE + '/identify-equipment', payload, VND).then(function (r) { firstMs = Date.now() - t0; return r })
+
+    first.then(function (r) {
+      return early.then(function (e) {
+        r.together = !!e
+        if (e && !e.error) mergePlate(r, e, photos.length - 1)
+        var views = (r.plate_views || []).filter(function (v) { return photos[v.photo - 1] })
+        if (!views.length || (e && !e.error && e.serial_status === 'read' && !labelIsSmall(views))) {
+          if (e && e.error) r.closeup = 'failed: ' + e.error
+          return r
+        }
+        r.reread = !!e
+        if (current()) {
+          S.ai = { state: 'pending', stage: 'closeup', views: views.length }
+          if (S.step === 'eqreview' && !S.eqForm) render()
+        }
+        return Promise.all(views.map(function (v) {
+          var photo = photos[v.photo - 1]
+          return v.box && photo.file && boxArea(v) < 0.5 ? cropPlate(photo.file, v.box) : photo.uri
+        })).then(readPlate).then(function (close) {
+          if (r.closeup === 'used') close.elapsed_ms += r.closeup_ms
+          return mergePlate(r, close, views.length)
+        }, function (x) { if (r.closeup !== 'used') r.closeup = 'failed: ' + x.message; return r })
+      })
     }).then(function (r) {
+      if (!current()) return
+      if (S.readStart) { r.total_ms = Date.now() - S.readStart; r.prep_ms = t0 - S.readStart }
+      r.send_ms = Math.max(0, firstMs - (r.elapsed_ms || 0))
       S.ai = { state: 'done', result: r }
       if (S.step === 'eqreview' && !S.eqForm) { initEqForm(); render() }
     }).catch(function (e) {
+      if (!current()) return
       S.ai = { state: 'error', error: e.message }
       if (S.step === 'eqreview' && !S.eqForm) { initEqForm(); render() }
     })
+  }
+  function boxArea (v) { var b = v.box; return b ? (b.right - b.left) * (b.bottom - b.top) : 1 }
+  // True when no photo after the first shows the label at a readable size.
+  function labelIsSmall (views) {
+    return !views.some(function (v) { return v.photo > 1 && boxArea(v) >= 0.1 })
+  }
+  // A close-up photo at the largest size Claude reads, from the original file.
+  function closeUpImage (photo) {
+    if (!photo.file) return photo.uri
+    return loadImage(photo.file).then(function (r) {
+      var uri = scaled(r.img, PLATE_EDGE); URL.revokeObjectURL(r.url); return uri
+    }, function () { return photo.uri })
   }
 
   // The fields the confirm screen edits, in screen order. All map 1:1 to the
@@ -594,7 +651,7 @@
         (eq ? 'e.g. installed 2024, aft head' : 'e.g. box of 3, bought May 2026, expires 2028') + '">'
       h += '<input class="hidden-input" id="cam" type="file" accept="image/*" capture="environment" multiple data-file>' +
         '<input class="hidden-input" id="lib" type="file" accept="image/*" multiple data-file>'
-      if (S.status && S.status.version) h += '<p class="small muted center version">Stowage Capture v' + esc(S.status.version) + '</p>'
+      if (S.status && S.status.version) h += '<p class="small muted center version">Stowage Capture v' + esc(S.status.version) + (S.status.configured ? ' · <button class="link" data-act="totimings">Timings</button>' : '') + '</p>'
       h += eq
         ? footer('<button data-act="eqmanual" ' + (canEq ? '' : 'disabled') + '>Skip photo</button>',
           '<button class="primary" data-act="toeq" ' + (S.photos.length && !S.busy && canEq ? '' : 'disabled') + '>Next: confirm</button>')
@@ -624,12 +681,15 @@
       if (S.ai.state === 'done' && r.serial_status === 'no_nameplate_visible') {
         h += '<div class="checklist">No nameplate was visible in the photos. <button class="link" data-act="retakeplate">Add a nameplate close-up</button></div>'
       }
+      if (/^failed/.test(r.closeup || '') && r.serial_number) {
+        h += '<div class="checklist">The careful read of the nameplate didn’t work (' + esc(r.closeup.replace(/^failed: /, '')) + '), so the brand, model and serial number come from the quick look. Check them against the unit.</div>'
+      }
       if (infos.length) {
         h += '<details class="notes small"><summary>Notes from Claude (' + infos.length + ')</summary><ul>' +
           infos.map(function (c) { return '<li>' + esc(c.note) + '</li>' }).join('') + '</ul></details>'
       }
       if (r.plate_text) {
-        h += '<details class="card plate"><summary>What Claude read on the plate' + (r.closeup === 'used' ? ' (close-up' + (r.closeup_views > 1 ? ' of ' + r.closeup_views + ' views' : '') + ')' : '') + readTimes(r) + '</summary><pre>' + esc(r.plate_text) + '</pre></details>'
+        h += '<details class="card plate"><summary>What Claude read on the plate' + (r.closeup === 'used' ? ' (close-up' + (r.closeup_views > 1 ? ' of ' + r.closeup_views + ' views' : '') + ')' : '') + readTimes(r) + '</summary><pre>' + esc(r.plate_text) + '</pre>' + readBreakdown(r) + compareBox() + '</details>'
       }
 
       // What to do with it
@@ -688,6 +748,24 @@
       h += footer('<button data-act="back" data-to="capture">Back</button>',
         '<button class="primary" data-act="saveeq">' + (f.mode === 'update' ? 'Save changes' : 'Add to tracker') + '</button>')
       return h
+    },
+
+    timings: function () {
+      var T = S.timings
+      var h = '<h2>How long Claude takes</h2>'
+      if (!T) h += '<p class="muted"><span class="spinner"></span> Loading…</p>'
+      else if (T.error) h += '<div class="banner bad">' + esc(T.error) + '</div>'
+      else if (!T.steps.length) h += '<p class="muted">Nothing recorded yet. Times appear here after Claude reads a photo, looks for manuals or drafts tasks.</p>'
+      else {
+        h += T.steps.map(function (t) {
+          return '<div class="card"><div class="row"><b>' + esc(t.step.charAt(0).toUpperCase() + t.step.slice(1)) + '</b><b>' + secs(t.typical_ms) + '</b></div>' +
+            '<div class="small muted">' + esc(t.model || '') + ', ' + (t.effort ? esc(t.effort) : 'default') + ' effort</div>' +
+            '<div class="small muted">Last: ' + secs(t.last_ms) + ' · ' + t.runs + ' run' + (t.runs === 1 ? '' : 's') + (t.failed ? ', ' + t.failed + ' failed' : '') +
+            (t.input_tokens != null ? ' · tokens ' + Number(t.input_tokens).toLocaleString() + ' in, ' + Number(t.output_tokens).toLocaleString() + ' out' : '') + '</div></div>'
+        }).join('') +
+          '<p class="small muted">The large figure is the typical time: the middle one of the last 20 runs. Times are for Claude’s part only, not uploading photos, downloading manuals or filing them.</p>'
+      }
+      return h + footer('<button data-act="back" data-to="capture">Back</button>', '')
     },
 
     manuals: function () {
@@ -915,7 +993,7 @@
 
   // Close-up values win where the close-up read something; the serial status
   // follows whichever read supplied the serial number.
-  function mergePlate (r, close) {
+  function mergePlate (r, close, views) {
     PLATE_KEYS.forEach(function (k) { if (close[k]) r[k] = close[k] })
     if (close.serial_number || !r.serial_number) r.serial_status = close.serial_status
     // The close-up is the better read of the plate: its checks replace the
@@ -924,7 +1002,7 @@
     PLATE_KEYS.forEach(function (k) { if (close[k]) replaced[k] = 1 })
     r.checks = (r.checks || []).filter(function (c) { return !replaced[c.field] }).concat(close.checks || [])
     r.closeup = 'used'
-    r.closeup_views = (r.plate_views || []).length
+    r.closeup_views = views
     r.closeup_ms = close.elapsed_ms
     return r
   }
@@ -960,8 +1038,32 @@
   function checkText (t) { return /^check\b/i.test(t) ? t : 'Check: ' + t }
 
   function readTimes (r) {
-    var t = [r.elapsed_ms, r.closeup_ms].filter(function (x) { return x > 0 }).map(function (x) { return Math.round(x / 1000) + ' s' })
-    return t.length ? '<span class="small muted"> · read in ' + t.join(' + ') + '</span>' : ''
+    return r.total_ms ? '<span class="small muted"> · read in ' + secs(r.total_ms) + '</span>' : ''
+  }
+  function secs (ms) { return ms == null ? '–' : ms < 90000 ? Math.round(ms / 1000) + ' s' : Math.round(ms / 6000) / 10 + ' min' }
+
+  // Where the wait went. The two reads overlap, so they don't add up.
+  function readBreakdown (r) {
+    var t = []
+    if (r.prep_ms != null) t.push('getting ready ' + secs(r.prep_ms))
+    if (r.send_ms != null) t.push('sending photos ' + secs(r.send_ms))
+    if (r.elapsed_ms != null) t.push('first look ' + secs(r.elapsed_ms))
+    if (r.closeup_ms != null) t.push('close-up ' + secs(r.closeup_ms))
+    return t.length ? '<p class="small muted">Times: ' + t.join(', ') + '.' + (r.together ? ' The first look and close-up run together.' : '') + (r.reread ? ' The label was read a second time, cut from the full-size photos.' : '') + '</p>' : ''
+  }
+
+  // Read the same photos again at different effort levels, to see whether a
+  // faster setting still gets the plate right. Nothing on the form changes.
+  function compareBox () {
+    if (!S.readReq || !S.readReq.first) return ''
+    var C = S.compare
+    if (!C) return '<p class="small"><button class="link" data-act="comparespeed">Compare reading speed</button><br><span class="muted">Reads these photos again at different effort levels (' + (S.readReq.plate ? 'four' : 'two') + ' more Claude calls).</span></p>'
+    return '<div class="scroll"><table class="timings"><tr><th>Read</th><th>Effort</th><th>Time</th><th>Serial number</th><th>Model</th></tr>' +
+      C.rows.map(function (r) {
+        return '<tr><td>' + r.label + '</td><td>' + r.effort + '</td>' + (r.error ? '<td colspan="3" class="bad">' + esc(r.error) + '</td>'
+          : r.out ? '<td>' + secs(r.out.elapsed_ms) + '</td><td>' + esc(r.out.serial_number || 'not read') + '</td><td>' + esc(r.out.model || 'not read') + '</td>'
+            : '<td colspan="3">' + (r.busy ? '<span class="spinner"></span> reading…' : 'waiting') + '</td>') + '</tr>'
+      }).join('') + '</table></div>'
   }
 
   // ---------- manuals review ----------
@@ -1044,6 +1146,8 @@
       '<div class="small muted">' + esc([e.brand, e.model].filter(Boolean).join(' ')) + (e.serial_number ? ', serial ' + esc(e.serial_number) : '') + '</div>'
     if (c.state === 'searching' || c.state === 'drafting') h += '<p class="small"><span class="spinner"></span> ' + esc(c.stage || 'Working') + '…</p>'
     if (c.error) h += '<div class="banner bad">' + esc(c.error) + '</div>'
+    var took = [c.searchMs ? 'finding manuals ' + secs(c.searchMs) : '', c.draftMs ? 'drafting tasks ' + secs(c.draftMs) : ''].filter(Boolean)
+    if (took.length && c.state !== 'searching' && c.state !== 'drafting') h += '<p class="small muted">Last time: ' + took.join(', ') + '</p>'
     if (c.notes && c.state !== 'searching') h += '<p class="small muted">' + esc(c.notes) + '</p>'
     h += c.docs.map(function (d) {
       var tag = d.status === 'confirmed' ? '<span class="badge high">Looks right</span>' : d.status === 'rejected' ? '<span class="badge low">Wrong file, trashed</span>' : ''
@@ -1510,12 +1614,34 @@
       S.kind = k; S.ai = { state: 'idle', result: null, error: null }; S.form = null; S.eqForm = null
       rerender()
     },
+    comparespeed: function () {
+      var q = S.readReq
+      var rows = [['First look', 'low', '/identify-equipment', q.first], ['First look', 'medium', '/identify-equipment', q.first]]
+      if (q.plate) rows.push(['Close-up', 'medium', '/read-plate', q.plate], ['Close-up', 'high', '/read-plate', q.plate])
+      var C = S.compare = { rows: rows.map(function (r) { return { label: r[0], effort: r[1], url: r[2], body: r[3] } }) }
+      function show () { if (S.compare === C && S.step === 'eqreview') { rerender(); var d = document.querySelector('details.plate'); if (d) d.open = true } }
+      // One at a time, so they don't slow each other down.
+      C.rows.reduce(function (p, r) {
+        return p.then(function () {
+          if (S.compare !== C || S.step !== 'eqreview') return // left the screen or started again
+          r.busy = true; show()
+          return api('POST', CAPTURE + r.url, Object.assign({}, r.body, { effort: r.effort }), { contentType: 'application/vnd.stowage-capture+json' })
+            .then(function (o) { r.out = o }, function (e) { r.error = e.message }).then(function () { r.busy = false; show() })
+        })
+      }, Promise.resolve())
+    },
+    totimings: function () {
+      S.step = 'timings'; S.timings = null; render()
+      api('GET', CAPTURE + '/timings').then(function (r) { S.timings = r }, function (e) { S.timings = { steps: [], error: e.message } })
+        .then(function () { if (S.step === 'timings') render() })
+    },
     toeq: function () {
+      S.readStart = Date.now(); S.compare = null; S.readReq = null
       S.eqForm = null; S.ai = { state: 'pending' }; S.step = 'eqreview'; render()
       // Records may have been added or deleted in the tracker or in Stowage
       // Management since the app opened: reload both before Claude sees them.
       // If a reload fails, keep the last copy rather than stopping.
-      refreshInventory().then(identifyEquipment, identifyEquipment)
+      recentInventory().then(identifyEquipment, identifyEquipment)
     },
     eqmanual: function () { S.photos = []; S.ai = { state: 'off' }; initEqForm(); S.step = 'eqreview'; render() },
     tomanuals: function () {

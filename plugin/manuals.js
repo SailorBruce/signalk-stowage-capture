@@ -22,7 +22,9 @@ const DOC_TYPES = ['owner\'s manual', 'operator\'s manual', 'installation manual
 const MAX_PDF_BYTES = 150 * 1024 * 1024
 const KEEP_DAYS = 30
 
-function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDocs, maxSearches, vessel, log, error }) {
+const { NO_TIMINGS } = require('./timings')
+
+function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMINGS, searchModel, maxDocs, maxSearches, vessel, log, error }) {
   const file = path.join(dataDir, 'pending-equipment.json')
   const tmpDir = path.join(dataDir, 'tmp')
   let cards = load()
@@ -126,7 +128,12 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
 
   async function run (card) {
     if (!drive.connected()) throw new Error('Google Drive is not connected. Connect it from the Review screen, then search again.')
-    const found = await search(card)
+    const t0 = Date.now()
+    const timer = timings.start('finding manuals', { model: searchModel(), effort: 'high' })
+    let found
+    try { found = await search(card, timer) } catch (e) { timer.end(false); throw e }
+    timer.end(true)
+    card.searchMs = Date.now() - t0
     card.notes = found.notes
     card.stage = 'Downloading'
     await touch(card)
@@ -190,7 +197,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
 
   // ----- the web search -----
 
-  async function search (card) {
+  async function search (card, timer) {
     const e = card.equipment
     const prompt = [
       'Find the manufacturer\'s documentation for this piece of equipment aboard a cruising boat, as downloadable PDF files.',
@@ -226,6 +233,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
         messages,
         tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: maxSearches() }]
       })
+      timer.add(data.usage)
       if (data.stop_reason !== 'pause_turn') break
       messages.push({ role: 'assistant', content: data.content })
     }

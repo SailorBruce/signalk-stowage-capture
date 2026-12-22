@@ -19,7 +19,9 @@ const crypto = require('crypto')
 const UNITS = ['days', 'weeks', 'months', 'years']
 const MAX_PDF_FOR_INLINE = 20 * 1024 * 1024
 
-function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vessel, log, error }) {
+const { NO_TIMINGS } = require('./timings')
+
+function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, uploadFile, draftModel, vessel, log, error }) {
   const tmpDir = path.join(dataDir, 'tmp')
 
   // ctx comes from the app: the tracker's tasks and the inventory, which the
@@ -36,7 +38,11 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
       for (const d of docs) blocks.push(await documentBlock(d, save))
       card.stage = 'Drafting tasks'
       await save()
-      const { text, segments, cutOff } = await ask(card, docs, blocks, ctx)
+      const timer = timings.start('drafting tasks', { model: draftModel(), effort: 'high' })
+      let answer
+      try { answer = await ask(card, docs, blocks, ctx, timer) } catch (e) { timer.end(false); throw e }
+      card.draftMs = timer.end(true).ms || null
+      const { text, segments, cutOff } = answer
       const drafts = parse(text, segments, docs, ctx, card)
       // Keep decisions already made; replace only drafts still waiting.
       const kept = (card.drafts || []).filter(x => x.status !== 'pending')
@@ -80,7 +86,7 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
     }
   }
 
-  async function ask (card, docs, blocks, ctx) {
+  async function ask (card, docs, blocks, ctx, timer) {
     const e = card.equipment
     const mine = ctx.tasks.filter(t => t.equipment_slug === e.slug)
     const declined = (card.drafts || []).filter(d => d.status === 'rejected').map(d => d.name)
@@ -131,6 +137,7 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
       output_config: { effort: 'high' },
       messages: [{ role: 'user', content: blocks.concat({ type: 'text', text: prompt }) }]
     })
+    timer.add(data.usage)
     if (data.stop_reason === 'refusal') throw new Error('Claude declined to draft from these manuals')
     const cutOff = data.stop_reason === 'max_tokens'
     if (cutOff) log('drafting answer reached its length limit; later tasks may be missing')

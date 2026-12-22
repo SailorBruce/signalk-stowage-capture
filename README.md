@@ -33,11 +33,11 @@ Without an API key everything still works; you type the details yourself.
 The photo screen has an **Add item / Add equipment** switch. Add equipment reads the device's nameplate and creates an equipment record in the tracker:
 
 1. Photograph the whole unit, then a close-up of its nameplate (the screen shows both steps). The photos are used only to read the plate and are not kept.
-   Claude first transcribes the whole plate, then picks the fields from it. The plate is then read again from close-ups of every photo that shows part of it (a label wrapped round a cylinder is often spread over several), all in one call: each is cut from the full-size original when the label is a small part of its photo, or sent as it is when it already fills the frame. Dates written on the unit, such as an install date in marker pen, fill the install date. The confirm screen shows how long each read took. If the serial number still isn't read, the confirm screen says so and offers a retake.
+   Two reads run at the same time: the quick model looks at all the photos (what it is, where the label is, whether you already have it), while the careful model transcribes the plate from your close-ups, all in one call, so a label wrapped round a cylinder can be spread over several. If those don't show the serial number clearly, the label is cut from the full-size photos and read again. Dates written on the unit, such as an install date in marker pen, fill the install date. The confirm screen shows how long it took. If the serial number still isn't read, the confirm screen says so and offers a retake.
 2. Confirm brand, model, serial number, dates, description and tags.
 3. If the equipment looks like an existing record, choose: **Add as new equipment**, **Add details to the existing record** (only the changes you tick; blank fields start ticked, changes start unticked, a new description is added after the old one), or **Put it in inventory as a spare** (opens Add item with the details filled in).
 
-New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. The first look at the photos (what it is, duplicates, where the plate is) uses the quick model; the serial number is then always read from a close-up by the careful model (see [Which Claude model does what](#which-claude-model-does-what)). Both use the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
+New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. Both reads use the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
 
 ### Finding manuals
 
@@ -169,6 +169,10 @@ Then enable **Stowage Capture** under *Server → Plugin Config*. The app is at 
 - The **careful model** does the work that runs once per piece of equipment, where a mistake is harder to spot: a wrong serial number, the wrong manual, a wrong service interval.
 
 Any current Claude model name works in either setting. Settings from before 0.4.0, which had four models, are updated the first time the plugin starts: a model you chose for Add item, nameplates or drafting is kept.
+
+### How long it takes
+
+**Timings**, at the bottom of the main screen, shows the typical time and tokens for each step, model and effort level. The figures come from `timings.json` in the plugin's data folder, which holds the last 500 calls and no photos, names or answers. To see whether a faster setting reads your nameplates as well, open **What Claude read on the plate** on the confirm screen and tap **Compare reading speed**.
 
 ### Where the API key lives
 
