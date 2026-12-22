@@ -109,9 +109,9 @@ function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, upload
       'Write each task exactly in this form, and nothing else:',
       '### TASK',
       'Name: short task name in the style "Clean inlet strainer"',
-      'Every: <number> <days|weeks|months|years>   (or "none" if the manual gives only hours)',
+      'Every: <number> <days|weeks|months|years>   (or "none" if the manual gives only running hours)',
       'Hours: <number>   (or "none")',
-      'HoursPath: a Signal K path for an hour meter if Hours is set, following propulsion.<id>.runTime for engines and outboards, electrical.generators.<id>.runTime for generators, otherwise <system>.<id>.runTime (or "none")',
+      'HoursPath: if Hours is set, the hour meter below that clearly belongs to this equipment, copied exactly (or "none")',
       'Parts: <item id> x <quantity>; ...   (or "none")',
       'Similar: <existing task slug>   (or "none")',
       'Why: the manual\'s interval wording, cited',
@@ -120,6 +120,9 @@ function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, upload
       '',
       'If the manuals give no recurring maintenance at all, write only: NO TASKS: <one-sentence reason>',
       'Last, on its own line: MISSING: <a document these manuals refer to for maintenance details that is not attached, e.g. "Installation, Operation and Maintenance (IOM) manual">, or MISSING: none',
+      '',
+      'Hour meters on this boat (Signal K paths):',
+      hourPaths(ctx).join('\n') || '(none)',
       '',
       'Existing tasks for this equipment (slug | name | interval):',
       mine.length ? mine.map(t => `${t.slug} | ${t.name} | ${t.interval || ''}`).join('\n') : '(none)',
@@ -170,8 +173,9 @@ function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, upload
       if (ev) every = { value: Math.max(1, Math.round(Number(ev[1]))), unit: ev[2].toLowerCase() + 's' }
       if (every && !UNITS.includes(every.unit)) every = null
       const h = /^(\d+(?:\.\d+)?)/.exec(field('Hours'))
-      const hours = h ? Math.round(Number(h[1])) : null
-      const hoursPath = none(field('HoursPath')) ? null : field('HoursPath').replace(/[^\w.]/g, '').slice(0, 80) || null
+      const hours = h && Number(h[1]) > 0 ? Number(h[1]) : null
+      // Only a meter this boat really has; an invented path would never count.
+      const hoursPath = hourPaths(ctx).includes(field('HoursPath')) ? field('HoursPath') : null
       const parts = none(field('Parts')) ? [] : field('Parts').split(/;|,(?=\s*\S+\s*x)/).map(p => {
         const pm = /^\s*([^\s]+)\s*x\s*(\d+(?:\.\d+)?)/i.exec(p)
         return pm && items.has(pm[1]) ? { item_id: pm[1], item_name: items.get(pm[1]), qty_per_service: Number(pm[2]) } : null
@@ -188,7 +192,6 @@ function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, upload
         every,
         hours,
         hoursPath: hours ? hoursPath : null,
-        needsCalendar: !every,
         parts,
         similar,
         why: field('Why').replace(/[[\]]/g, '').slice(0, 300),
@@ -213,6 +216,7 @@ function createDrafts ({ dataDir, timings = NO_TIMINGS, drive, anthropic, upload
   return { draft, parse }
 }
 
+function hourPaths (ctx) { return (ctx && ctx.hour_paths) || [] }
 function sameTask (a, b) { return a.name.trim().toLowerCase() === b.name.trim().toLowerCase() }
 function safeName (s) { return String(s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').slice(0, 100) }
 
@@ -220,7 +224,7 @@ function safeName (s) { return String(s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, 
 // tasks do), then how to do it, then any hours note.
 function taskDescription (d) {
   const src = ['Source: manual.', d.docTitle ? `${d.docTitle}${d.page ? `, p. ${d.page}` : ''}.` : '', d.quote ? `"${d.quote}"` : ''].filter(Boolean).join(' ')
-  const hours = d.hours ? `Manual interval: every ${d.hours} h. To track by hours, add a meter to sk-hours.mjs${d.hoursPath ? ` with path ${d.hoursPath}` : ''} and set the task's runtime path in the tracker.` : ''
+  const hours = d.hours ? `Manual interval: every ${d.hours} running hours.` : ''
   return [src, d.description, hours].filter(Boolean).join('\n\n').replace(/[[\]]/g, '')
 }
 

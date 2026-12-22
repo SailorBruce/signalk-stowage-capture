@@ -116,3 +116,26 @@ test('lastJsonObject finds the last complete JSON object in a reply', () => {
   assert.deepEqual(lastJsonObject('Searching… {"a":1} then {"documents":[],"notes":"none"}'), { documents: [], notes: 'none' })
   assert.equal(lastJsonObject('no json here'), null)
 })
+
+test('the hour meter keeps its path and hours, and drops bad values', async (t) => {
+  const { manuals } = make(t, [card()])
+  const c = manuals.get('c1')
+  await manuals.setMeter(c, { path: 'propulsion.main.runTime' })
+  await manuals.setMeter(c, { hours: 1100.5 })
+  assert.deepEqual(manuals.get('c1').meter, { path: 'propulsion.main.runTime', hours: 1100.5 })
+  await manuals.setMeter(c, { hours: -1 })
+  assert.equal(c.meter.hours, null)
+  await manuals.setMeter(c, { path: '<script>' })
+  assert.equal(c.meter.path, '', 'none')
+})
+
+test('approving records the intervals as edited, including hours only', async (t) => {
+  const draft = { id: 'd1', name: 'Change oil', every: { value: 1, unit: 'years' }, hours: 250, status: 'pending' }
+  const { manuals } = make(t, [card({ drafts: [draft, { ...draft, id: 'd2' }] })])
+  const c = manuals.get('c1')
+  await manuals.draftApproved(c, c.drafts[0], { taskSlug: 'a', every: null, hours: 300 })
+  assert.equal(c.drafts[0].every, null)
+  assert.equal(c.drafts[0].hours, 300)
+  await manuals.draftApproved(c, c.drafts[1], { taskSlug: 'b' })
+  assert.deepEqual([c.drafts[1].every, c.drafts[1].hours], [{ value: 1, unit: 'years' }, 250], 'unchanged without edits')
+})

@@ -628,7 +628,7 @@
           '<span class="chip ' + (eq ? '' : 'off') + '" data-act="kind" data-k="equipment">⚙️ Add equipment</span></div>'
       }
       if (S.equipment && S.status && !S.status.missing && (S.status.review || eq)) {
-        h += '<p><button class="' + (S.status.review ? 'primary' : '') + ' small-btn" data-act="tomanuals">📋 Review manuals' +
+        h += '<p><button class="' + (S.status.review ? 'primary' : '') + ' small-btn" data-act="tomanuals">' + manualsLabel() +
           (S.status.review ? ' (' + S.status.review + ')' : '') + '</button></p>'
       }
       h += eq ? '<h2>Photograph the equipment</h2>' : '<h2>Photograph the item</h2>'
@@ -742,7 +742,7 @@
       var drv = S.status && S.status.drive
       h += '<div class="card"><label class="switch"><span><b>Find manuals</b><div class="small muted">' +
         (drv ? 'Claude searches the web; PDFs are filed in the Drive staging folder for you to check under Review manuals.'
-          : 'Google Drive isn’t connected yet, so manuals can’t be filed. Connect it under Review manuals.') + '</div></span>' +
+          : 'Google Drive isn’t connected yet, so manuals can’t be filed. To turn this on, go back to the main screen and tap Set up finding manuals.') + '</div></span>' +
         '<input type="checkbox" data-act="findmanuals" ' + (f.findManuals && drv ? 'checked' : '') + (drv ? '' : ' disabled') + '></label></div>'
 
       h += footer('<button data-act="back" data-to="capture">Back</button>',
@@ -770,7 +770,7 @@
 
     manuals: function () {
       var M = S.manuals
-      var h = '<h2>Review manuals</h2>'
+      var h = '<h2>' + (manualsSetup() ? 'Set up finding manuals' : 'Review manuals') + '</h2>'
       if (!M) return h + '<p class="muted"><span class="spinner"></span> Loading…</p>' + footer('<button data-act="back" data-to="capture">Back</button>', '')
       if (M.error) h += '<div class="banner bad">' + esc(M.error) + '</div>'
       h += driveCard(M.drive)
@@ -785,7 +785,7 @@
       return '<h2>' + esc(s.title) + ' ✓</h2><div class="card"><b>' + esc(s.name) + '</b><div class="small muted">' + esc(s.summary) + '</div></div>' +
         '<div class="card"><ul class="log">' + S.log.map(function (l) { return '<li class="' + (l.ok === false ? 'bad' : 'ok') + '">' + (l.ok === false ? '✗ ' : '✓ ') + esc(l.text) + '</li>' }).join('') + '</ul></div>' +
         '<p class="center"><a href="/signalk-advanced-maintenance-tracker/#/equipment/' + encodeURIComponent(s.slug) + '" class="small">Open ' + esc(s.name) + ' in the Maintenance Tracker</a></p>' +
-        '<p class="center"><button data-act="tomanuals">📋 Review manuals</button></p>' +
+        '<p class="center"><button data-act="tomanuals">' + manualsLabel() + '</button></p>' +
         footer('', '<button class="primary big" data-act="newitem">📷 Add more</button>')
     },
 
@@ -1099,9 +1099,10 @@
     } else if (d.connected) {
       h += '<div class="small muted">Connected' + (d.email ? ' as ' + esc(d.email) : '') + '. Manuals go to ' +
         (d.folderLink ? '<a href="' + esc(d.folderLink) + '" target="_blank" rel="noopener">' + esc(d.folder) + '</a>' : esc(d.folder || 'the staging folder')) + '.</div>' +
-        '<details class="small"><summary>First time: share the folder</summary><p>If ' + esc(d.email || 'the connected account') +
-        ' isn’t your everyday Google account, share <b>' + esc(d.folder || '') + '</b> with your own account as Editor. Then you can move checked manuals wherever you keep them.</p>' +
-        '<button class="link" data-act="drivedisconnect">Disconnect Google Drive</button></details>'
+        '<details class="small"><summary>Can’t see this folder in your own Google Drive?</summary><p>It belongs to ' + esc(d.email || 'the connected account') +
+        '. If you normally use a different Google account, sign in to Google Drive as ' + esc(d.email || 'the connected account') + ' and share <b>' + esc(d.folder || '') +
+        '</b> with your own account as Editor. You only do this once. Then you can open the manuals and move them wherever you keep them.</p></details>' +
+        '<p class="small"><button class="link" data-act="drivedisconnect">Disconnect Google Drive</button></p>'
     } else if (a.state === 'waiting' && a.url) {
       h += '<ol class="small"><li><a href="' + esc(a.url) + '" target="_blank" rel="noopener"><b>Open Google sign-in</b></a> and sign in with the Google account that should own the manuals.</li>' +
         '<li>Click <b>Allow</b>. The browser then tries to open a 127.0.0.1 page, which won’t load. That’s expected.</li>' +
@@ -1183,7 +1184,97 @@
   }
 
   // ---------- drafted tasks ----------
-  function every (e) { return e ? 'Every ' + e.value + ' ' + (e.value === 1 ? e.unit.replace(/s$/, '') : e.unit) : 'No calendar interval' }
+  function every (e) { return 'Every ' + e.value + ' ' + (e.value === 1 ? e.unit.replace(/s$/, '') : e.unit) }
+  // Until Drive is connected there is nothing to review, only setup to do.
+  function manualsSetup () { return !!S.status && !S.status.drive && !S.status.review }
+  function manualsLabel () { return manualsSetup() ? '🔧 Set up finding manuals' : '📋 Review manuals' }
+  function hasInterval (d) { return !!(d.every || d.hours) }
+  function interval (d) {
+    if (d.every && d.hours) return every(d.every) + ' or ' + d.hours + ' running hours, whichever comes first'
+    return d.every ? every(d.every) : d.hours ? 'Every ' + d.hours + ' running hours' : 'No interval'
+  }
+  // Drafts saved before 0.4.0-beta.7 told the owner to edit a script.
+  function draftDescription (d) {
+    return (d.fullDescription || d.description || '').replace(/(every [\d.]+) h\. To track by hours, add a meter to sk-hours\.mjs.*?runtime path in the tracker\./, '$1 running hours.')
+  }
+
+  // ----- hour meters -----
+  // The boat's engine-hour style readings: every Signal K path ending in
+  // runTime (seconds, as the tracker expects), plus the paths tracker tasks
+  // already use, with the last reading the tracker saw. path -> hours or null.
+  function loadMeters () {
+    return api('GET', '/signalk/v1/api/vessels/self').catch(function () { return null }).then(function (self) {
+      var m = {}
+      ;(S.tasks || []).forEach(function (t) {
+        if (t.runtime_path) m[t.runtime_path] = typeof t.current_runtime === 'number' ? t.current_runtime : null
+      })
+      ;(function walk (node, path) {
+        if (!node || typeof node !== 'object') return
+        if (/runTime$/i.test(path) && ('value' in node || node.meta)) {
+          if (typeof node.value === 'number') m[path] = node.value / 3600
+          else if (!(path in m)) m[path] = null
+          return
+        }
+        Object.keys(node).forEach(function (k) {
+          if (k !== 'meta' && k !== 'values' && k !== '$source') walk(node[k], path ? path + '.' + k : k)
+        })
+      })(self, '')
+      S.meters = m
+    })
+  }
+  // The card's meter: your choice, else the one this equipment's tasks already
+  // use, else the one Claude matched. '' means none.
+  function meterPath (c) {
+    var m = S.meters || {}
+    if (c.meter && typeof c.meter.path === 'string') return c.meter.path
+    var t = (S.tasks || []).filter(function (t) { return t.equipment_slug === c.equipment.slug && t.runtime_path })[0]
+    if (t) return t.runtime_path
+    var d = (c.drafts || []).filter(function (d) { return d.hoursPath && d.hoursPath in m })[0]
+    return d ? d.hoursPath : ''
+  }
+  function hoursNow (path) { var v = path && S.meters ? S.meters[path] : null; return typeof v === 'number' ? Math.round(v * 10) / 10 : null }
+  function servicedToday (c) { return !c.lastServiced || c.lastServiced === today() }
+  // Hours at the last service: what you typed, else the meter's reading now if
+  // the service counts as today. For an older date it can't be known.
+  function hoursAtService (c) {
+    if (c.meter && typeof c.meter.hours === 'number') return c.meter.hours
+    return servicedToday(c) ? hoursNow(meterPath(c)) : null
+  }
+  function meterHint (c) {
+    var p = meterPath(c); var now = hoursNow(p); var at = hoursAtService(c)
+    if (!p) return 'Hours intervals are saved, but won’t come due by hours until you set the task’s runtime path in the Maintenance Tracker.'
+    if (at === null) {
+      return servicedToday(c)
+        ? 'This meter has no reading yet. Enter its hours, or the countdown can’t start.'
+        : 'Enter the hours at that service, or the countdown can’t start.'
+    }
+    if (now !== null && at > now) return 'That’s more than the meter reads now (' + now + ' h).'
+    return ''
+  }
+  function meterHintHtml (c) { var t = meterHint(c); return t ? '<div class="hint"><div>' + esc(t) + '</div></div>' : '' }
+  function showMeterHint (c) { var e = document.getElementById('mh-' + c.id); if (e) e.innerHTML = meterHintHtml(c) }
+  function hoursPlaceholder (c) {
+    var now = hoursNow(meterPath(c))
+    return now !== null && servicedToday(c) ? now + ' (reading now)' : ''
+  }
+  function meterSection (c) {
+    var p = meterPath(c); var paths = Object.keys(S.meters || {}).sort()
+    if (p && paths.indexOf(p) < 0) paths.unshift(p)
+    return '<label class="f small">Hour meter</label><select data-act="meterpath" data-card="' + c.id + '">' +
+      '<option value="">' + (paths.length ? 'No hour meter yet' : 'No hour meters found in Signal K') + '</option>' +
+      paths.map(function (x) {
+        var n = hoursNow(x)
+        return '<option value="' + esc(x) + '"' + (x === p ? ' selected' : '') + '>' + esc(x) + (n !== null ? ' (' + n + ' h)' : ' (no reading)') + '</option>'
+      }).join('') + '</select>' +
+      '<label class="f small">Hours at last service</label>' +
+      '<input type="number" inputmode="decimal" min="0" step="any" id="ms-' + c.id + '" data-act="meterhours" data-card="' + c.id + '" placeholder="' + esc(hoursPlaceholder(c)) + '" value="' + esc(c.meter && typeof c.meter.hours === 'number' ? c.meter.hours : '') + '">' +
+      '<div id="mh-' + c.id + '">' + meterHintHtml(c) + '</div>'
+  }
+  function hoursOrNull (v) { var n = numOrNull(v); return n !== null && n >= 0 ? n : null }
+  function saveMeter (c, change) {
+    c.meter = Object.assign({}, c.meter, change)
+    return api('POST', CAPTURE + '/manuals/' + encodeURIComponent(c.id) + '/meter', change, VND).catch(function (e) { toast(e.message) })
+  }
 
   function draftSection (c) {
     var ds = c.drafts || []
@@ -1198,9 +1289,10 @@
       if (pending.length) {
         h += '<label class="f small">Last serviced (blank: first service due one interval from today)</label>' +
           '<input type="date" data-act="lastserviced" data-card="' + c.id + '" value="' + esc(c.lastServiced || '') + '">'
+        if (pending.some(function (d) { return d.hours })) h += meterSection(c)
       }
       h += ds.map(function (d) { return draftRow(c, d) }).join('')
-      var easy = pending.filter(function (d) { return !d.similar && !d.needsCalendar })
+      var easy = pending.filter(function (d) { return !d.similar && hasInterval(d) })
       if (easy.length > 1) h += '<p><button class="primary" data-act="approveall" data-card="' + c.id + '">Approve all remaining (' + easy.length + ')</button></p>'
       h += '</div>'
     }
@@ -1217,23 +1309,24 @@
     var ed = S.draftEdit && S.draftEdit.key === key ? S.draftEdit : null
     var tag = d.status === 'approved' ? '<span class="badge high">Added to tracker</span>' : d.status === 'rejected' ? '<span class="badge low">Rejected</span>' : ''
     var h = '<div class="draft' + (d.status !== 'pending' ? ' decided' : '') + '"><div><b>' + esc(d.name) + '</b> ' + tag + '</div>' +
-      '<div class="small">' + esc(every(d.every)) + (d.hours ? ' · ' + d.hours + ' h (noted in the description)' : '') + '</div>'
+      '<div class="small">' + esc(interval(d)) + '</div>'
     if (d.status === 'pending') {
-      if (d.needsCalendar) h += '<div class="hint"><div>Check: the manual gives only an hours interval. Edit to set a calendar interval before approving.</div></div>'
+      if (!hasInterval(d)) h += '<div class="hint"><div>Check: no interval was found for this task. Edit to set one before approving.</div></div>'
       if (d.similar) h += '<div class="hint"><div>Check: looks like your existing task “' + esc(d.similar.name) + '”. Approving adds a second task; the existing one is not changed.</div></div>'
     }
     if (d.quote || d.page) h += '<div class="small muted">' + (d.docTitle ? esc(d.docTitle) : 'Manual') + (d.page ? ', p. ' + d.page : '') + (d.quote ? ': “' + esc(d.quote) + '”' : '') + '</div>'
     if (d.parts && d.parts.length) h += '<div class="small muted">Parts: ' + d.parts.map(function (p) { return esc(p.item_name) + ' × ' + p.qty_per_service }).join(', ') + '</div>'
     if (d.status === 'pending' && !ed) {
-      h += '<details class="small"><summary>Description</summary><pre class="desc">' + esc(d.fullDescription || d.description || '') + '</pre></details>' +
-        '<p class="btns"><button class="primary" data-act="draftok" data-card="' + c.id + '" data-draft="' + d.id + '"' + (d.needsCalendar ? ' disabled' : '') + '>Approve</button> ' +
+      h += '<details class="small"><summary>Description</summary><pre class="desc">' + esc(draftDescription(d)) + '</pre></details>' +
+        '<p class="btns"><button class="primary" data-act="draftok" data-card="' + c.id + '" data-draft="' + d.id + '"' + (hasInterval(d) ? '' : ' disabled') + '>Approve</button> ' +
         '<button data-act="draftedit" data-card="' + c.id + '" data-draft="' + d.id + '">Edit</button> ' +
         '<button data-act="draftno" data-card="' + c.id + '" data-draft="' + d.id + '">Reject</button></p>'
     }
     if (ed) {
       h += '<div class="edit"><label class="f">Name</label><input data-bind="draftEdit.name" value="' + esc(ed.name) + '">' +
-        '<label class="f">Every</label><div class="row2"><input type="number" min="1" data-bind="draftEdit.value" value="' + esc(ed.value) + '">' +
+        '<label class="f">Every (blank for hours only)</label><div class="row2"><input type="number" min="1" data-bind="draftEdit.value" value="' + esc(ed.value) + '">' +
         '<select data-bind="draftEdit.unit">' + ['days', 'weeks', 'months', 'years'].map(function (u) { return '<option' + (u === ed.unit ? ' selected' : '') + '>' + u + '</option>' }).join('') + '</select></div>' +
+        '<label class="f">Every, in running hours (blank for calendar only)</label><input type="number" inputmode="decimal" min="0" step="any" data-bind="draftEdit.hours" value="' + esc(ed.hours) + '">' +
         '<label class="f">Description</label><textarea data-bind="draftEdit.description" rows="6">' + esc(ed.description) + '</textarea>' +
         '<p class="btns"><button class="primary" data-act="drafteditok">Save and approve</button> <button data-act="drafteditcancel">Cancel</button></p></div>'
     }
@@ -1246,9 +1339,10 @@
     var eq = eqBySlug(card.equipment.slug) || {}
     return {
       tasks: (S.tasks || []).map(function (t) {
-        return { slug: t.slug, name: t.name, equipment_slug: t.equipment_slug || null, interval: t.time_interval ? t.time_interval + ' ' + t.time_interval_unit : '' }
+        return { slug: t.slug, name: t.name, equipment_slug: t.equipment_slug || null, interval: [t.time_interval ? t.time_interval + ' ' + t.time_interval_unit : '', t.runtime_interval ? t.runtime_interval + ' hours' : ''].filter(Boolean).join(' or ') }
       }),
       items: (S.items || []).map(function (i) { return { id: i.id, name: i.name } }),
+      hour_paths: Object.keys(S.meters || {}),
       purchase_date: eq.purchase_date || null
     }
   }
@@ -1258,27 +1352,34 @@
   // unique one and nothing existing can be overwritten), then record it on the card.
   function approveDraft (card, d, edits) {
     edits = edits || {}
-    var ev = edits.every || d.every
-    if (!ev) return Promise.reject(new Error('Set a calendar interval first'))
+    var ev = edits.every !== undefined ? edits.every : d.every
+    var hrs = edits.hours !== undefined ? edits.hours : d.hours
+    if (!ev && !hrs) return Promise.reject(new Error('Set an interval first'))
     var eq = eqBySlug(card.equipment.slug)
+    var ready = hrs ? loadMeters() : Promise.resolve() // a fresh reading to count from
     var find = eq ? Promise.resolve(eq) : refreshInventory().then(function () { return eqBySlug(card.equipment.slug) })
-    return find.then(function (eq) {
+    return ready.then(function () { return find }).then(function (eq) {
       if (!eq) throw new Error('“' + card.equipment.name + '” is no longer in the tracker, so the task can’t be linked to it')
       var body = {
         name: edits.name || d.name,
-        description: edits.description || d.fullDescription || d.description || null,
+        description: edits.description || draftDescription(d) || null,
         equipment_id: eq.id,
         is_recurring: true,
-        time_interval: ev.value,
-        time_interval_unit: ev.unit,
         last_maintenance: card.lastServiced || today()
+      }
+      if (ev) { body.time_interval = ev.value; body.time_interval_unit = ev.unit }
+      if (hrs) {
+        body.runtime_interval = hrs
+        var path = meterPath(card); var at = hoursAtService(card)
+        if (path) body.runtime_path = path
+        if (at !== null) body.last_runtime = at
       }
       if (d.parts && d.parts.length) body.consumables = d.parts
       return api('POST', TRACKER + '/tasks', body)
     }).then(function (task) {
       if (S.tasks) S.tasks.push(task)
       return api('POST', CAPTURE + '/manuals/' + encodeURIComponent(card.id) + '/drafts/' + encodeURIComponent(d.id) + '/approved',
-        { taskSlug: task.slug, name: edits.name, every: edits.every, description: edits.description }, VND)
+        { taskSlug: task.slug, name: edits.name, every: edits.every, hours: edits.hours, description: edits.description }, VND)
     })
   }
   function cardById (id) { return ((S.manuals && S.manuals.cards) || []).filter(function (c) { return c.id === id })[0] }
@@ -1460,6 +1561,19 @@
   }
 
   $app.addEventListener('input', function (e) {
+    // Update the meter's hint while you type or pick. Doing it on change would
+    // move the page just as you tap Approve, and the tap would miss.
+    var act = e.target.getAttribute('data-act')
+    if (act === 'meterhours' || act === 'lastserviced') {
+      var c = cardById(e.target.getAttribute('data-card')); if (!c) return
+      if (act === 'meterhours') c.meter = Object.assign({}, c.meter, { hours: hoursOrNull(e.target.value) })
+      else {
+        c.lastServiced = e.target.value || null
+        var mi = document.getElementById('ms-' + c.id); if (mi) mi.placeholder = hoursPlaceholder(c)
+      }
+      showMeterHint(c)
+      return
+    }
     var b = e.target.getAttribute('data-bind')
     if (!b) return
     setPath(b, e.target.value)
@@ -1510,6 +1624,13 @@
     } else if (act === 'lastserviced') {
       api('POST', CAPTURE + '/manuals/' + encodeURIComponent(t.getAttribute('data-card')) + '/lastserviced', { date: t.value }, VND)
         .then(loadManuals, function (e) { toast(e.message) })
+    } else if (act === 'meterpath') {
+      var pc = cardById(t.getAttribute('data-card'))
+      // Hours typed for one meter mean nothing on another.
+      saveMeter(pc, { path: t.value, hours: null }); rerender()
+    } else if (act === 'meterhours') {
+      // No redraw here: this fires as you tap Approve, and would swallow the tap.
+      saveMeter(cardById(t.getAttribute('data-card')), { hours: hoursOrNull(t.value) })
     } else if (act === 'findmanuals') {
       S.eqForm.findManuals = t.checked
     } else if (act === 'eqtick') {
@@ -1646,7 +1767,7 @@
     eqmanual: function () { S.photos = []; S.ai = { state: 'off' }; initEqForm(); S.step = 'eqreview'; render() },
     tomanuals: function () {
       S.step = 'manuals'; if (!S.manuals) render()
-      loadManuals().then(function () { if (S.step === 'manuals') { render(); pollManuals() } })
+      Promise.all([loadManuals(), loadMeters()]).then(function () { if (S.step === 'manuals') { render(); pollManuals() } })
     },
     driveconnect: function () {
       S.driveBusy = 'Starting Google sign-in…'; S.drivePaste = ''; rerender()
@@ -1702,7 +1823,7 @@
     },
     draftnow: function (el) {
       var c = cardById(el.getAttribute('data-card')); el.disabled = true
-      refreshInventory().then(function () { cardAction(el, '/draft', 'POST', draftCtx(c)) })
+      refreshInventory().then(loadMeters).then(function () { cardAction(el, '/draft', 'POST', draftCtx(c)) })
     },
     draftok: function (el) {
       var c = cardById(el.getAttribute('data-card')); var d = draftById(c, el.getAttribute('data-draft'))
@@ -1713,7 +1834,7 @@
     draftno: function (el) { cardAction(el, '/drafts/' + encodeURIComponent(el.getAttribute('data-draft')) + '/reject', 'POST', {}) },
     draftedit: function (el) {
       var c = cardById(el.getAttribute('data-card')); var d = draftById(c, el.getAttribute('data-draft'))
-      S.draftEdit = { key: c.id + '/' + d.id, card: c.id, draft: d.id, name: d.name, value: d.every ? d.every.value : '', unit: d.every ? d.every.unit : 'months', description: d.fullDescription || d.description || '' }
+      S.draftEdit = { key: c.id + '/' + d.id, card: c.id, draft: d.id, name: d.name, value: d.every ? d.every.value : '', unit: d.every ? d.every.unit : 'months', hours: d.hours || '', description: draftDescription(d) }
       rerender()
     },
     drafteditcancel: function () { S.draftEdit = null; rerender() },
@@ -1721,15 +1842,18 @@
       var ed = S.draftEdit; var c = cardById(ed.card); var d = draftById(c, ed.draft)
       var v = parseInt(ed.value, 10)
       if (!ed.name.trim()) return toast('Give the task a name')
-      if (!(v >= 1)) return toast('Set how often, in ' + ed.unit)
+      var hr = numOrNull(ed.hours)
+      if (String(ed.value).trim() && !(v >= 1)) return toast('Set how often, in ' + ed.unit)
+      if (hr !== null && !(hr > 0)) return toast('Running hours must be more than 0')
+      if (!(v >= 1) && hr === null) return toast('Set how often: in ' + ed.unit + ', in running hours, or both')
       el.disabled = true
-      approveDraft(c, d, { name: ed.name.trim(), every: { value: v, unit: ed.unit }, description: ed.description.replace(/[[\]]/g, '') }).then(function () {
+      approveDraft(c, d, { name: ed.name.trim(), every: v >= 1 ? { value: v, unit: ed.unit } : null, hours: hr, description: ed.description.replace(/[[\]]/g, '') }).then(function () {
         S.draftEdit = null; toast('Added “' + ed.name.trim() + '” to the tracker')
       }, function (e) { el.disabled = false; toast(e.message) }).then(loadManuals).then(function () { rerender(); pollManuals() })
     },
     approveall: function (el) {
       var c = cardById(el.getAttribute('data-card'))
-      var list = (c.drafts || []).filter(function (d) { return d.status === 'pending' && !d.similar && !d.needsCalendar })
+      var list = (c.drafts || []).filter(function (d) { return d.status === 'pending' && !d.similar && hasInterval(d) })
       el.disabled = true
       var n = 0
       list.reduce(function (p, d) {

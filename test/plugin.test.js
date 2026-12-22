@@ -4,6 +4,8 @@
 
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 const { tmpDir, fakeApp, fakeRouter, call } = require('./helpers')
 const pkg = require('../package.json')
 const createPlugin = require('../plugin/index.js')
@@ -125,6 +127,10 @@ test('package.json carries the App Store fields', () => {
   assert.equal(pkg.main || 'plugin/index.js', 'plugin/index.js')
   assert.ok(pkg.signalk.displayName)
   assert.ok(pkg.signalk.appIcon)
+  // The App Store shows at most six, from the served public/ folder.
+  const shots = pkg.signalk.screenshots
+  assert.ok(shots.length > 0 && shots.length <= 6)
+  for (const s of shots.concat(pkg.signalk.appIcon)) assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', s)), `${s} is missing`)
   for (const k of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
     const deps = Object.keys(pkg[k] || {})
     for (const companion of pkg.signalk.recommends || []) assert.ok(!deps.includes(companion), `${companion} must not be in ${k}`)

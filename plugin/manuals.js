@@ -300,10 +300,11 @@ function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMING
 
   // ----- draft decisions (the app creates the task in the tracker first) -----
 
-  async function draftApproved (card, d, { taskSlug, name, every, description }) {
+  async function draftApproved (card, d, { taskSlug, name, every, hours, description }) {
     d.status = 'approved'; d.taskSlug = taskSlug || null; d.decided = new Date().toISOString()
     if (name) d.name = name
-    if (every) d.every = every
+    if (every !== undefined) d.every = every // null: hours only
+    if (hours !== undefined) d.hours = hours
     if (description) d.fullDescription = description
     settle(card); await touch(card)
   }
@@ -313,6 +314,16 @@ function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMING
   }
   async function setLastServiced (card, date) {
     card.lastServiced = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : null
+    await touch(card)
+  }
+
+  // The equipment's hour meter: which Signal K path counts its hours ('' for
+  // none yet; absent until chosen) and what it read at the last service.
+  async function setMeter (card, { path: p, hours }) {
+    const meter = { ...card.meter }
+    if (p !== undefined) meter.path = typeof p === 'string' && /^[\w.:-]{1,200}$/.test(p) ? p : ''
+    if (hours !== undefined) meter.hours = typeof hours === 'number' && Number.isFinite(hours) && hours >= 0 ? hours : null
+    card.meter = meter
     await touch(card)
   }
 
@@ -409,7 +420,7 @@ function createManuals ({ dataDir, drive, anthropic, drafts, timings = NO_TIMING
     return (folder ? `${safe(folder)}/` : '') + `${clean} ${Date.now()}.pdf`
   }
 
-  return { list, get, start, retry, confirmDoc, rejectDoc, addPdf, dismiss, startDraft, readyToDraft, draftApproved, draftRejected, setLastServiced, settle, DOC_TYPES }
+  return { list, get, start, retry, confirmDoc, rejectDoc, addPdf, dismiss, startDraft, readyToDraft, draftApproved, draftRejected, setLastServiced, setMeter, settle, DOC_TYPES }
 }
 
 function baseName (e) {

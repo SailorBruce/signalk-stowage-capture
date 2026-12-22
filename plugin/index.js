@@ -524,6 +524,10 @@ module.exports = function (app) {
       await manuals.setLastServiced(card, (await readJson(req)).date)
       res.json(card)
     }))
+    router.post('/manuals/:id/meter', withCard(async (card, req, res) => {
+      await manuals.setMeter(card, await readJson(req))
+      res.json(card)
+    }))
     router.post('/manuals/:id/pdf', withCard(async (card, req, res) => {
       const body = await readJson(req, MAX_PDF_BODY)
       if (!body.pdf) return res.status(400).json({ error: 'pdf is required' })
@@ -1004,6 +1008,7 @@ function draftContext (body) {
   return {
     tasks: body.tasks.slice(0, 2000).map(t => ({ slug: String(t.slug), name: String(t.name || ''), equipment_slug: t.equipment_slug || null, interval: t.interval || '' })),
     items: body.items.slice(0, 2000).map(i => ({ id: String(i.id), name: String(i.name || '') })),
+    hour_paths: (Array.isArray(body.hour_paths) ? body.hour_paths : []).filter(p => typeof p === 'string' && /^[\w.:-]{1,200}$/.test(p)).slice(0, 100),
     purchase_date: /^\d{4}-\d{2}-\d{2}$/.test(body.purchase_date || '') ? body.purchase_date : null
   }
 }

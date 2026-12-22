@@ -9,7 +9,8 @@ const { createDrafts, taskDescription } = require('../plugin/drafts.js')
 
 const ctx = {
   items: [{ id: '42', name: 'Raw water impeller' }],
-  tasks: [{ slug: 'replace-impeller', name: 'Replace impeller' }]
+  tasks: [{ slug: 'replace-impeller', name: 'Replace impeller' }],
+  hour_paths: ['propulsion.main.runTime']
 }
 const docs = [{ id: 'doc-a', title: 'Owner manual' }, { id: 'doc-b', title: 'Service manual' }]
 
@@ -57,14 +58,12 @@ test('parses each task block into a draft', (t) => {
   const [a, b] = out
   assert.equal(a.name, 'Replace raw water impeller', 'square brackets are removed')
   assert.deepEqual(a.every, { value: 1, unit: 'years' })
-  assert.equal(a.needsCalendar, false)
   assert.equal(a.hours, 500)
   assert.equal(a.hoursPath, 'propulsion.main.runTime')
   assert.deepEqual(a.parts, [{ item_id: '42', item_name: 'Raw water impeller', qty_per_service: 1 }], 'unknown part 99 dropped')
   assert.deepEqual(a.similar, { slug: 'replace-impeller', name: 'Replace impeller' })
   assert.equal(a.status, 'pending')
   assert.equal(b.every, null)
-  assert.equal(b.needsCalendar, true)
   assert.equal(b.hours, null)
   assert.deepEqual(b.parts, [])
   assert.equal(b.similar, null)
@@ -82,8 +81,17 @@ test('the task description starts with its source and has no square brackets', (
   const d = taskDescription(a)
   assert.match(d, /^Source: manual\. Owner manual, p\. 37\. "Replace the impeller every year\."/)
   assert.match(d, /Close the seacock/)
-  assert.match(d, /every 500 h.*propulsion\.main\.runTime/s)
+  assert.match(d, /every 500 running hours/)
+  assert.ok(!/sk-hours|runTime/.test(d), 'no boat-specific setup steps')
   assert.ok(!/[[\]]/.test(d))
+})
+
+test('an hour meter the boat does not have is dropped, but the hours are kept', (t) => {
+  for (const c of [{ ...ctx, hour_paths: ['propulsion.port.runTime'] }, { ...ctx, hour_paths: undefined }]) {
+    const [a] = drafter(t).parse(TEXT, segmentsFor(TEXT), docs, c, {})
+    assert.equal(a.hours, 500)
+    assert.equal(a.hoursPath, null)
+  }
 })
 
 test('a reply with no task blocks gives no drafts', (t) => {

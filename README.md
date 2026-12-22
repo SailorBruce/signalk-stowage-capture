@@ -11,6 +11,32 @@ Point your phone at a spare part or a piece of equipment aboard, and Claude does
 
 Each feature needs its companion plugin; install either or both. It runs on your Signal K server and works in any phone browser. You need your own [Anthropic API key](https://console.anthropic.com/) for the photo reading (or you can type everything yourself).
 
+## Screenshots
+
+**1. Photograph the equipment.** The whole unit, then its nameplate.
+
+![Photograph the equipment](public/assets/screenshots/01-photograph-equipment.png)
+
+**2. Check what Claude read.** Brand, model and serial number come from the nameplate. Anything Claude is unsure of is flagged next to its field.
+
+![Check what Claude read](public/assets/screenshots/02-confirm-equipment.png)
+
+**3. Fill in the rest.** Add the dates and check the description, then add it to the Maintenance Tracker.
+
+![Fill in the rest](public/assets/screenshots/03-equipment-details.png)
+
+**4. Review the maintenance tasks.** Tasks drafted from the manuals. Approve, edit or reject each one.
+
+![Review the maintenance tasks](public/assets/screenshots/04-review-maintenance-tasks.png)
+
+**5. Check the manuals.** Each document found or added is filed in Google Drive and marked right or wrong by you.
+
+![Check the manuals](public/assets/screenshots/05-review-manuals.png)
+
+**6. Add a spare part.** Add item works the same way: a photo, a stowage location, then a check of the details.
+
+![Add a spare part](public/assets/screenshots/06-confirm-item.png)
+
 ## Flow
 
 Both Add item and Add equipment show photo guidance: first the whole item or unit, then a close-up of its label, part number or nameplate.
@@ -47,9 +73,16 @@ With **Find manuals** on, saving the equipment starts a background search on the
 
 ### Drafting maintenance tasks
 
-The server downloads each confirmed manual from Drive, uploads it to Anthropic's Files API once (the file ID is kept for redrafts), and asks Claude (the careful model) to list the recurring maintenance with citations turned on. Each draft shows its interval, the manual page and the sentence the interval came from, and any matching inventory parts. Drafts that look like an existing tracker task, or that have only an hours interval, are flagged; an hours-only draft needs a calendar interval (Edit) before it can be approved. The app sends the tracker's task list and the inventory with the request, because the server can't read them itself.
+The server downloads each confirmed manual from Drive, uploads it to Anthropic's Files API once (the file ID is kept for redrafts), and asks Claude (the careful model) to list the recurring maintenance with citations turned on. Each draft shows its interval, the manual page and the sentence the interval came from, and any matching inventory parts. Drafts that look like an existing tracker task are flagged. The app sends the tracker's task list, the inventory and the boat's hour meters with the request, because the server can't read them itself.
 
-On the card: set **Last serviced** (it starts from the equipment's purchase or install date; blank means the first service is due one interval from today), then **Approve**, **Edit** (name, interval, description, then save and approve) or **Reject** each draft, or **Approve all remaining** for the unflagged ones. Approving creates a new task in the tracker with your session: linked to the equipment, without a slug (so the tracker picks a unique one and nothing existing is changed), with the parts as consumables and a description that starts "Source: manual." with the document and page. Rejected drafts aren't offered again by **Draft again**. Cards whose manuals were confirmed before drafting existed get a **Draft maintenance tasks** button.
+On the card: set **Last serviced** (it starts from the equipment's purchase or install date; blank means the first service is due one interval from today), then **Approve**, **Edit** (name, calendar and running-hours intervals, description, then save and approve) or **Reject** each draft, or **Approve all remaining** for the unflagged ones. Approving creates a new task in the tracker with your session: linked to the equipment, without a slug (so the tracker picks a unique one and nothing existing is changed), with the parts as consumables and a description that starts "Source: manual." with the document and page. Rejected drafts aren't offered again by **Draft again**. Cards whose manuals were confirmed before drafting existed get a **Draft maintenance tasks** button.
+
+**Running hours.** When a manual gives an interval in running hours, it is saved in the tracker as a runtime interval, on its own or with a calendar interval (whichever comes first). The card then asks two more things:
+
+- **Hour meter:** the Signal K path that counts this equipment's hours. The list has every path ending in `runTime` and any the tracker's tasks already use.
+- **Hours at last service:** where the countdown starts. If Last serviced is blank or today, leaving this blank uses the meter's reading now.
+
+With no hour meter the interval is still saved, but the task won't come due by hours until you set its runtime path in the tracker.
 
 Cards are kept in `pending-equipment.json` in the plugin's data folder; a finished card is removed after 30 days.
 
@@ -57,7 +90,7 @@ Cards are kept in `pending-equipment.json` in the plugin's data folder; a finish
 
 Finding manuals is optional; Add item, Add equipment and everything else work without it. It needs three things the App Store can't install for you:
 
-1. **[rclone](https://rclone.org) on the Signal K server.** rclone is a separate program that copies files to Google Drive. Install it as below, then check under *Server → Plugin Config → Stowage Capture*: tick **Show settings for finding manuals**, and the **rclone command** setting says which version was found, and the plugin status line says "Finding manuals needs rclone" until it is. The app's Review manuals screen also says so, with a **Check again** button.
+1. **[rclone](https://rclone.org) on the Signal K server.** rclone is a separate program that copies files to Google Drive. Install it as below, then check under *Server → Plugin Config → Stowage Capture*: tick **Show settings for finding manuals**, and the **rclone command** setting says which version was found, and the plugin status line says "Finding manuals needs rclone" until it is. The app's **Set up finding manuals** screen also says so, with a **Check again** button.
 2. **rclone on a computer with a browser** (your laptop), for the one-time Google sign-in.
 3. **A Google account and a Google sign-in client of your own** (see [Connecting Google Drive](#connecting-google-drive)).
 
@@ -98,7 +131,7 @@ Manuals are filed with rclone on the server (see [what you need](#finding-manual
 3. Create an OAuth client of type **Desktop app**.
 4. Paste its client ID and secret into the plugin settings (tick **Show settings for finding manuals**, then **Google OAuth client ID** and **secret**).
 
-**Then connect once**, from **Review manuals**:
+**Then connect once**, from **Set up finding manuals** on the Add equipment tab (the button becomes **Review manuals** once Drive is connected):
 
 1. On a computer with a browser and rclone (for example `brew install rclone` on a Mac), run the command the app shows. It asks for the client secret at a hidden prompt (`printf` and `read -rs`, which work in both zsh and bash), so the secret isn't shown or saved in shell history, then runs `rclone authorize drive <client id> "$CS" --drive-scope drive.file`.
 2. Sign in with the Google account that should own the files and allow access.

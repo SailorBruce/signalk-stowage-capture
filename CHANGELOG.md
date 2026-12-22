@@ -10,12 +10,15 @@ Getting ready for the Signal K App Store.
 - After **Start over**, the Add equipment tab still explains that equipment needs an admin login (it said "not reachable" before).
 - Two Claude model settings instead of four: a **quick model** (default `claude-haiku-5-5`) for Add item and the first look at equipment, and a **careful model** (default `claude-opus-5-6`) for nameplate close-ups, finding manuals and drafting tasks. Saved settings are updated on the first start, and a model you chose is kept.
 - A shorter settings page: it opens with the API key, the boat description and the consumable tag, and two checkboxes show the settings for finding manuals and the Claude models. Saved settings keep their names and values. Signal K servers before 2.32.0 can't hide settings, so they list them all.
+- Maintenance tasks with an interval in running hours now save it in the tracker, on its own or with a calendar interval. Before, the hours were only noted in the description and an hours-only task couldn't be approved. You choose the equipment's hour meter from the Signal K paths on your boat, and the hours at its last service.
+- Until Google Drive is connected, the **Review manuals** button reads **Set up finding manuals**. The note about sharing the staging folder now says when it's needed.
 - Timings: how long each Claude call took, with its model, effort, tokens and version, is kept in `timings.json` in the plugin's data folder (the last 500 calls; no photos, names or answers). A **Timings** link on the main screen shows the typical time for each step, manual cards show how long searching and drafting took, and the confirm screen shows the whole wait and where it went.
 - Add equipment is faster: the nameplate close-ups are read at the same time as the first look instead of after it, the first look no longer writes out the whole plate, and the inventory reloads while you take the photos. If the close-ups don't show the serial number clearly, the label is cut from the full-size photos and read again, as before. Close-ups are sent at up to 2,576 pixels (was 1,568).
 - **Compare reading speed**, under "What Claude read on the plate", reads the same photos again at different effort levels, side by side.
 - Longer answer limits, because newer models count their thinking toward them. A drafting answer that is cut off now says so, instead of reporting that the manuals have no maintenance.
 - Every setting has a default, and the plugin starts with a minimal app object, as test harnesses use.
 - Tests: `npm test` runs the unit tests with Node's built-in test runner (plugin lifecycle and access levels, routes, cleaning Claude's answers, Drive filing, drafting, the photo store, the Drive sign-in), and `npm run test:integration` checks a running server. They ship in the package.
+- Six screenshots, in the README and the App Store listing.
 - Signal K plugin CI on every push, CHANGELOG.md, and README badges.
 
 ## 0.3.0 (2026-12-20)
