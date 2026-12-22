@@ -57,7 +57,7 @@ Cards are kept in `pending-equipment.json` in the plugin's data folder; a finish
 
 Finding manuals is optional; Add item, Add equipment and everything else work without it. It needs three things the App Store can't install for you:
 
-1. **[rclone](https://rclone.org) on the Signal K server.** rclone is a separate program that copies files to Google Drive. Install it as below, then check under *Server → Plugin Config → Stowage Capture*: the **rclone command** setting says which version was found, and the plugin status line says "Finding manuals needs rclone" until it is. The app's Review manuals screen also says so, with a **Check again** button.
+1. **[rclone](https://rclone.org) on the Signal K server.** rclone is a separate program that copies files to Google Drive. Install it as below, then check under *Server → Plugin Config → Stowage Capture*: tick **Show settings for finding manuals**, and the **rclone command** setting says which version was found, and the plugin status line says "Finding manuals needs rclone" until it is. The app's Review manuals screen also says so, with a **Check again** button.
 2. **rclone on a computer with a browser** (your laptop), for the one-time Google sign-in.
 3. **A Google account and a Google sign-in client of your own** (see [Connecting Google Drive](#connecting-google-drive)).
 
@@ -81,7 +81,7 @@ docker exec -u root signalk chown node:node /home/node/.signalk/bin/rclone
 docker exec signalk /home/node/.signalk/bin/rclone version
 ```
 
-Then set **rclone command** to `/home/node/.signalk/bin/rclone` in the plugin settings. (`linux-arm64` is right for a Raspberry Pi 4 or 5 with a 64-bit OS, and for Docker Desktop on an Apple silicon Mac.)
+Then set **rclone command** to `/home/node/.signalk/bin/rclone` in the plugin settings, under **Show settings for finding manuals**. (`linux-arm64` is right for a Raspberry Pi 4 or 5 with a 64-bit OS, and for Docker Desktop on an Apple silicon Mac.)
 
 **macOS:** `brew install rclone`. **Windows:** `winget install Rclone.Rclone`.
 
@@ -96,7 +96,7 @@ Manuals are filed with rclone on the server (see [what you need](#finding-manual
 1. In the Google Cloud console, in a project of yours, enable the **Google Drive API**.
 2. Set the OAuth consent screen's user type to **Internal** if you have Google Workspace. Otherwise choose **External** and then **Publish app**: an unpublished (Testing) app's sign-in expires after 7 days. `drive.file` is a non-sensitive permission, so publishing needs no Google review.
 3. Create an OAuth client of type **Desktop app**.
-4. Paste its client ID and secret into the plugin settings (**Google OAuth client ID** and **secret**).
+4. Paste its client ID and secret into the plugin settings (tick **Show settings for finding manuals**, then **Google OAuth client ID** and **secret**).
 
 **Then connect once**, from **Review manuals**:
 
@@ -150,18 +150,20 @@ Then enable **Stowage Capture** under *Server → Plugin Config*. The app is at 
 
 ## Settings
 
+The settings page opens with the first three settings below. Two checkboxes show the rest: **Show settings for finding manuals** and **Show Claude model settings**. They only show and hide: a hidden setting keeps its value and stays in use. Signal K servers before 2.32.0 can't hide settings, so they list them all.
+
 | Setting | Purpose |
 | --- | --- |
 | Anthropic API key | Used server-side only to identify photos. Masked in the admin UI. |
-| Quick model | Default `claude-haiku-5-5`. Add item, and the first look at equipment photos. |
-| Careful model | Default `claude-opus-5-6`. Nameplate close-ups, finding manuals, drafting maintenance tasks. |
-| Most documents per piece of equipment | Default 4. |
-| Most web searches per manual search | Default 5. Each search is billed by Anthropic. |
+| About the boat | Optional, blank by default. A line describing the boat and its main equipment, so Claude knows which engine or system a part belongs to. |
+| Consumable tag name | Default `Consumable`. Created on first use. |
 | Google OAuth client ID and secret | Your own Desktop app client (see Connecting Google Drive). Blank uses rclone's shared client, which Google often rate-limits. |
 | rclone command | Default `rclone`. Only for finding manuals; the settings page shows the version found. Give a full path if rclone isn't on the server's `PATH`, e.g. `/home/node/.signalk/bin/rclone` in Docker. |
 | Google Drive staging folder | Default `advanced-maintenance-tracker-staging`, created by the server in the signed-in account's My Drive. |
-| About the boat | Optional, blank by default. A line describing the boat and its main equipment, so Claude knows which engine or system a part belongs to. |
-| Consumable tag name | Default `Consumable`. Created on first use. |
+| Most documents per piece of equipment | Default 4. |
+| Most web searches per manual search | Default 5. Each search is billed by Anthropic. |
+| Quick model | Default `claude-haiku-5-5`. Add item, and the first look at equipment photos. |
+| Careful model | Default `claude-opus-5-6`. Nameplate close-ups, finding manuals, drafting maintenance tasks. |
 
 ### Which Claude model does what
 

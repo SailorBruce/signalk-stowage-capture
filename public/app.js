@@ -1088,7 +1088,7 @@
       return h + '<div class="banner warn"><b>Finding manuals needs rclone on the Signal K server.</b> ' +
         'rclone is a separate program (<a href="https://rclone.org" target="_blank" rel="noopener">rclone.org</a>) that the App Store can’t install. ' +
         (rc.error === 'not found' ? 'It wasn’t found as <code>' + esc(rc.path || 'rclone') + '</code>.' : 'Running <code>' + esc(rc.path || 'rclone') + '</code> failed: ' + esc(rc.error || '')) +
-        '</div><p class="small">Install it on the server, or set its full path under <i>rclone command</i> in the plugin settings, then check again. ' +
+        '</div><p class="small">Install it on the server, or set its full path under <i>rclone command</i> in the plugin settings (tick <i>Show settings for finding manuals</i>), then check again. ' +
         'The steps for Raspberry Pi OS, Docker, macOS and Windows are in ' +
         '<a href="' + README + '#finding-manuals-what-you-need" target="_blank" rel="noopener">Finding manuals: what you need</a>.</p>' +
         '<p><button data-act="rclonecheck">Check again</button></p>' +
@@ -1119,7 +1119,7 @@
             '<li>APIs &amp; Services → Library: enable the <b>Google Drive API</b>.</li>' +
             '<li>Google Auth Platform → Audience (or OAuth consent screen): user type <b>Internal</b> if you have Google Workspace; otherwise <b>External</b>, then <b>Publish app</b> so the sign-in doesn’t expire after 7 days. Give it a name, such as “Boat manuals”.</li>' +
             '<li>Clients (or Credentials) → Create client → type <b>Desktop app</b>. Copy the client ID and the client secret.</li>' +
-            '<li>Signal K admin → Server → Plugin Config → Stowage Capture: paste them into <b>Google OAuth client ID</b> and <b>secret</b>, and Submit.</li>' +
+            '<li>Signal K admin → Server → Plugin Config → Stowage Capture: tick <b>Show settings for finding manuals</b>, paste them into <b>Google OAuth client ID</b> and <b>secret</b>, and tap Save Configuration.</li>' +
             '<li>Come back here and tap Refresh.</li></ol></details>'
         } else {
           // printf + read -rs works in both zsh (the Mac's default shell) and bash;

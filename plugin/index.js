@@ -90,91 +90,141 @@ module.exports = function (app) {
   let manuals = null
   let media = null
 
-  const SCHEMA = {
-    type: 'object',
-    properties: {
-      anthropicApiKey: {
-        type: 'string',
-        title: 'Anthropic API key',
-        default: '',
-        description: 'Used server-side only, to identify items from photos. Leave blank to use the ANTHROPIC_API_KEY environment variable. Without a key the app still works, but you type the details yourself.'
-      },
-      model: {
-        type: 'string',
-        title: 'Quick model',
-        default: DEFAULT_MODEL,
-        description: 'Reads everyday photos, where you check the answer on screen: Add item, and the first look at equipment. Default ' + DEFAULT_MODEL + ' (fast and cheap).'
-      },
-      equipmentModel: {
-        type: 'string',
-        title: 'Careful model',
-        default: DEFAULT_CAREFUL_MODEL,
-        description: 'Does the work that runs once per piece of equipment, where a mistake is harder to spot: nameplate close-ups, finding manuals and drafting maintenance tasks. Default ' + DEFAULT_CAREFUL_MODEL + '.'
-      },
-      maxDocs: {
-        type: 'number',
-        title: 'Most documents to file per piece of equipment',
-        default: 4
-      },
-      maxSearches: {
-        type: 'number',
-        title: 'Most web searches per manual search',
-        default: 5,
-        description: 'Each web search is billed by Anthropic in addition to the tokens.'
-      },
-      googleClientId: {
-        type: 'string',
-        title: 'Google OAuth client ID',
-        default: '',
-        description: 'From your own Google Cloud project (APIs & Services, Credentials, an OAuth client of type Desktop app). rclone\'s shared client is rate-limited and being retired, so this is needed to connect Drive.'
-      },
-      googleClientSecret: {
-        type: 'string',
-        title: 'Google OAuth client secret',
-        default: ''
-      },
-      rclonePath: {
-        type: 'string',
-        title: 'rclone command',
-        default: 'rclone',
-        description: RCLONE_HELP
-      },
-      stagingFolder: {
-        type: 'string',
-        title: 'Google Drive staging folder',
-        default: DEFAULT_STAGING,
-        description: 'Created at the top of the connected account\'s My Drive. Changing it after connecting needs a reconnect.'
-      },
-      vesselContext: {
-        type: 'string',
-        title: 'About the boat',
-        default: DEFAULT_VESSEL,
-        description: 'Optional. Gives Claude context so it can tell which engine or system a part belongs to, e.g. "40 ft sailboat: Yanmar 3YM30 main engine, Onan 4 kW generator, Spectra watermaker, Webasto heater, 9.9 HP dinghy outboard."'
-      },
-      consumableCategory: {
-        type: 'string',
-        title: 'Consumable tag name',
-        default: 'Consumable',
-        description: 'Stowage category applied to items marked as consumables (created if missing).'
+  // The settings page shows the everyday settings first; two checkboxes reveal
+  // the rest, so it stays short. They only show and hide: hidden settings keep
+  // their saved values and stay in use. All settings are saved flat, under the
+  // same names as in earlier versions, so going back a version loses nothing.
+  const MAIN_SETTINGS = {
+    anthropicApiKey: {
+      type: 'string',
+      title: 'Anthropic API key',
+      default: '',
+      description: 'Used server-side only, to identify items from photos. Leave blank to use the ANTHROPIC_API_KEY environment variable. Without a key the app still works, but you type the details yourself.'
+    },
+    vesselContext: {
+      type: 'string',
+      title: 'About the boat',
+      default: DEFAULT_VESSEL,
+      description: 'Optional. Gives Claude context so it can tell which engine or system a part belongs to, e.g. "40 ft sailboat: Yanmar 3YM30 main engine, Onan 4 kW generator, Spectra watermaker, Webasto heater, 9.9 HP dinghy outboard."'
+    },
+    consumableCategory: {
+      type: 'string',
+      title: 'Consumable tag name',
+      default: 'Consumable',
+      description: 'Stowage category applied to items marked as consumables (created if missing).'
+    }
+  }
+  const MANUAL_SETTINGS = {
+    googleClientId: {
+      type: 'string',
+      title: 'Google OAuth client ID',
+      default: '',
+      description: 'From your own Google Cloud project (APIs & Services, Credentials, an OAuth client of type Desktop app). rclone\'s shared client is rate-limited and being retired, so this is needed to connect Drive.'
+    },
+    googleClientSecret: {
+      type: 'string',
+      title: 'Google OAuth client secret',
+      default: ''
+    },
+    rclonePath: {
+      type: 'string',
+      title: 'rclone command',
+      default: 'rclone',
+      description: RCLONE_HELP
+    },
+    stagingFolder: {
+      type: 'string',
+      title: 'Google Drive staging folder',
+      default: DEFAULT_STAGING,
+      description: 'Created at the top of the connected account\'s My Drive. Changing it after connecting needs a reconnect.'
+    },
+    maxDocs: {
+      type: 'number',
+      title: 'Most documents to file per piece of equipment',
+      default: 4
+    },
+    maxSearches: {
+      type: 'number',
+      title: 'Most web searches per manual search',
+      default: 5,
+      description: 'Each web search is billed by Anthropic in addition to the tokens.'
+    }
+  }
+  const MODEL_SETTINGS = {
+    model: {
+      type: 'string',
+      title: 'Quick model',
+      default: DEFAULT_MODEL,
+      description: 'Reads everyday photos, where you check the answer on screen: Add item, and the first look at equipment. Default ' + DEFAULT_MODEL + ' (fast and cheap).'
+    },
+    equipmentModel: {
+      type: 'string',
+      title: 'Careful model',
+      default: DEFAULT_CAREFUL_MODEL,
+      description: 'Does the work that runs once per piece of equipment, where a mistake is harder to spot: nameplate close-ups, finding manuals and drafting maintenance tasks. Default ' + DEFAULT_CAREFUL_MODEL + '.'
+    }
+  }
+  const SHOW_MANUALS = {
+    type: 'boolean',
+    title: 'Show settings for finding manuals',
+    default: false,
+    description: 'Google Drive sign-in, rclone and search limits. Optional: only for finding equipment manuals and filing them in Google Drive.'
+  }
+  const SHOW_MODELS = {
+    type: 'boolean',
+    title: 'Show Claude model settings',
+    default: false,
+    description: 'Which Claude models are used. The defaults suit most boats.'
+  }
+  // Fields that appear when a checkbox is ticked.
+  const revealedBy = (key, properties) => ({
+    oneOf: [
+      { properties: { [key]: { enum: [false] } } },
+      { properties: { [key]: { enum: [true] }, ...properties } }
+    ]
+  })
+
+  // The settings page says whether rclone was found, so a missing one is
+  // noticed here rather than halfway through connecting Drive.
+  plugin.schema = () => {
+    const manualSettings = JSON.parse(JSON.stringify(MANUAL_SETTINGS))
+    const showManuals = { ...SHOW_MANUALS }
+    const d = drive && drive.status()
+    const r = d && d.rclone
+    if (r && r.checked) {
+      manualSettings.rclonePath.description = RCLONE_HELP + (r.found
+        ? ` Found: rclone ${r.version ? 'v' + r.version : ''} (${r.path}).`
+        : ` Not found on this server (${r.path}): finding manuals is off until rclone is installed.`)
+      showManuals.description += !r.found ? ' Not set up: rclone was not found on this server.'
+        : d.connected ? ' Google Drive is connected.' : ' Google Drive is not connected yet.'
+    }
+    if (!canReveal()) {
+      return { type: 'object', properties: { ...MAIN_SETTINGS, ...manualSettings, ...MODEL_SETTINGS } }
+    }
+    return {
+      type: 'object',
+      properties: { ...MAIN_SETTINGS, showManualSettings: showManuals, showModelSettings: { ...SHOW_MODELS } },
+      dependencies: {
+        showManualSettings: revealedBy('showManualSettings', manualSettings),
+        showModelSettings: revealedBy('showModelSettings', MODEL_SETTINGS)
       }
     }
   }
 
-  // Mask the key in the Signal K admin UI.
-  // The settings page says whether rclone was found, so a missing one is
-  // noticed here rather than halfway through connecting Drive.
-  plugin.schema = () => {
-    const s = JSON.parse(JSON.stringify(SCHEMA))
-    const r = drive && drive.status().rclone
-    if (r && r.checked) {
-      s.properties.rclonePath.description = RCLONE_HELP + (r.found
-        ? ` Found: rclone ${r.version ? 'v' + r.version : ''} (${r.path}).`
-        : ` Not found on this server (${r.path}): finding manuals is off until rclone is installed.`)
-    }
-    return s
+  // Before 2.32.0 the admin UI dropped the part of the schema that reveals
+  // settings, which would leave them unreachable: list everything there, and
+  // wherever the version isn't known.
+  function canReveal () {
+    const m = /^(\d+)\.(\d+)\./.exec((app.config && app.config.version) || '')
+    return !!m && (+m[1] > 2 || (+m[1] === 2 && +m[2] >= 32))
   }
 
-  plugin.uiSchema = { anthropicApiKey: { 'ui:widget': 'password' }, googleClientSecret: { 'ui:widget': 'password' } }
+  plugin.uiSchema = {
+    'ui:order': [...Object.keys(MAIN_SETTINGS), 'showManualSettings', ...Object.keys(MANUAL_SETTINGS), 'showModelSettings', ...Object.keys(MODEL_SETTINGS), '*'],
+    // Masked in the Signal K admin UI.
+    anthropicApiKey: { 'ui:widget': 'password' },
+    googleClientSecret: { 'ui:widget': 'password' }
+  }
 
   plugin.start = function (opts) {
     options = upgradeOptions(opts || {})

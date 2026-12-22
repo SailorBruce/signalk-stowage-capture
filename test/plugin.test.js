@@ -19,11 +19,17 @@ test('exports a function that returns a plugin with id, name, start and stop', (
   assert.equal(typeof plugin.registerWithRouter, 'function')
 })
 
+// Every setting, including those a checkbox reveals.
+function allSettings (schema) {
+  const revealed = Object.values(schema.dependencies || {}).map(d => d.oneOf[1].properties)
+  return Object.assign({}, ...revealed, schema.properties)
+}
+
 test('schema is a JSON Schema object with a default for every setting', (t) => {
   const plugin = createPlugin(fakeApp(tmpDir(t)))
   const schema = typeof plugin.schema === 'function' ? plugin.schema() : plugin.schema
   assert.equal(schema.type, 'object')
-  for (const [key, prop] of Object.entries(schema.properties)) {
+  for (const [key, prop] of Object.entries(allSettings(schema))) {
     assert.ok('default' in prop, `setting ${key} has no default`)
     assert.ok(['string', 'number', 'boolean', 'integer'].includes(prop.type), `setting ${key} has type ${prop.type}`)
   }
@@ -37,7 +43,7 @@ test('secrets are masked in the admin UI', (t) => {
 
 function schemaDefaults (plugin) {
   const schema = typeof plugin.schema === 'function' ? plugin.schema() : plugin.schema
-  return Object.fromEntries(Object.entries(schema.properties).map(([k, v]) => [k, v.default]))
+  return Object.fromEntries(Object.entries(allSettings(schema)).map(([k, v]) => [k, v.default]))
 }
 
 test('starts and stops with empty settings and with the schema defaults', (t) => {
@@ -127,11 +133,40 @@ test('package.json carries the App Store fields', () => {
 
 test('the settings page says whether rclone was found', async (t) => {
   const app = fakeApp(tmpDir(t))
+  app.config = { version: '2.38.0' }
   const plugin = createPlugin(app)
   plugin.start({ rclonePath: require('path').join(tmpDir(t), 'no-such-rclone') })
   t.after(() => plugin.stop())
   await new Promise(resolve => setTimeout(resolve, 300))
   const schema = plugin.schema()
-  assert.match(schema.properties.rclonePath.description, /Not found on this server/)
+  assert.match(allSettings(schema).rclonePath.description, /Not found on this server/)
+  assert.match(schema.properties.showManualSettings.description, /rclone was not found/)
   assert.match(app.status, /Finding manuals needs rclone/)
+})
+
+const SETTINGS = ['anthropicApiKey', 'consumableCategory', 'equipmentModel', 'googleClientId', 'googleClientSecret', 'maxDocs', 'maxSearches', 'model', 'rclonePath', 'stagingFolder', 'vesselContext']
+
+function schemaOn (t, version) {
+  const app = fakeApp(tmpDir(t))
+  if (version) app.config = { version }
+  const plugin = createPlugin(app)
+  return { schema: plugin.schema(), order: plugin.uiSchema['ui:order'] }
+}
+
+test('from server 2.32.0 the settings page is short, and checkboxes reveal the rest', (t) => {
+  for (const v of ['2.32.0', '2.38.2', '3.0.0', '2.40.0-beta.1']) {
+    const { schema, order } = schemaOn(t, v)
+    assert.deepEqual(Object.keys(schema.properties), ['anthropicApiKey', 'vesselContext', 'consumableCategory', 'showManualSettings', 'showModelSettings'], v)
+    const keys = Object.keys(allSettings(schema))
+    for (const k of SETTINGS) assert.ok(keys.includes(k), k)
+    for (const k of keys) assert.ok(order.includes(k), `${k} has no place on the page`)
+  }
+})
+
+test('older or unknown servers list every setting, since they cannot reveal any', (t) => {
+  for (const v of ['2.31.1', '1.46.3', undefined]) {
+    const { schema } = schemaOn(t, v)
+    assert.deepEqual(Object.keys(schema.properties).sort(), SETTINGS, String(v))
+    assert.equal(schema.dependencies, undefined)
+  }
 })
