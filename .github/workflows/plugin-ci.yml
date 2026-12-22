@@ -1,0 +1,15 @@
+# Signal K's reusable plugin CI. Its results show on the App Store's
+# Indicators tab for the commit each npm version is published from.
+name: SignalK Plugin CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@master
+    with:
+      enable-signalk-integration: true

@@ -64,9 +64,32 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
     try { return fs.readFileSync(configPath, 'utf8').includes(`[${REMOTE}]`) } catch (_) { return false }
   }
 
+  // rclone is a separate program that the App Store can't install, so check
+  // that it's there (and which version) before offering the Drive sign-in.
+  // A found result is kept; a missing one is checked again after 30 s.
+  const INSTALL_HINT = 'Install rclone on the Signal K server (see "Finding manuals: what you need" in the README) or set its full path in the plugin settings.'
+  let rcloneInfo = { checked: false, found: false, version: null, path: null, error: null, at: 0 }
+  function checkRclone (force) {
+    const p = rclonePath()
+    const fresh = rcloneInfo.checked && rcloneInfo.path === p && (rcloneInfo.found || Date.now() - rcloneInfo.at < 30000)
+    if (!force && fresh) return Promise.resolve(rcloneInfo)
+    return new Promise(resolve => {
+      execFile(p, ['version'], { timeout: 15000 }, (e, stdout) => {
+        if (e) {
+          rcloneInfo = { checked: true, found: false, version: null, path: p, error: e.code === 'ENOENT' ? 'not found' : String(e.message || e).split('\n')[0], at: Date.now() }
+        } else {
+          const m = /rclone\s+v?(\d[^\s]*)/i.exec(stdout || '')
+          rcloneInfo = { checked: true, found: true, version: m ? m[1] : null, path: p, error: null, at: Date.now() }
+        }
+        resolve(rcloneInfo)
+      })
+    })
+  }
+
   function status () {
     const s = readState()
     return {
+      rclone: { ...rcloneInfo, hint: rcloneInfo.checked && !rcloneInfo.found ? INSTALL_HINT : null },
       connected: connected(),
       email: s.email || null,
       folder: s.folderName || null,
@@ -140,7 +163,7 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
         if (proc !== p) return
         clearTimeout(authTimer); authTimer = null; proc = null
         authState = 'failed'
-        authError = e.code === 'ENOENT' ? `rclone not found (${rclonePath()}). Install rclone on the Signal K server or set its path in the plugin settings.` : e.message
+        authError = e.code === 'ENOENT' ? `rclone not found (${rclonePath()}). ${INSTALL_HINT}` : e.message
         if (!urlResolved) reject(new Error(authError))
       })
     })
@@ -302,6 +325,10 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
   function rclone (args) {
     const run = () => new Promise((resolve, reject) => {
       execFile(rclonePath(), ['--config', configPath, ...args], { timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 }, (e, stdout, stderr) => {
+        if (e && e.code === 'ENOENT') {
+          rcloneInfo = { checked: true, found: false, version: null, path: rclonePath(), error: 'not found', at: Date.now() }
+          return reject(Object.assign(new Error(`rclone not found (${rclonePath()}). ${INSTALL_HINT}`), { status: 503 }))
+        }
         if (e) return reject(new Error(`rclone ${args[0]} failed: ${(stderr || e.message).trim().split('\n').slice(-2).join(' ')}`))
         markUsed().finally(() => resolve(stdout))
       })
@@ -318,7 +345,7 @@ function createDrive ({ dataDir, log, error, rclonePath = () => 'rclone', folder
     try { await writeState(s) } catch (_) {}
   }
 
-  return { status, startAuthorize, saveToken, keepAlive, download, cancelAuthorize, forwardCallback, disconnect, upload, exists, trash, move, connected, setupFolder }
+  return { status, checkRclone, startAuthorize, saveToken, keepAlive, download, cancelAuthorize, forwardCallback, disconnect, upload, exists, trash, move, connected, setupFolder }
 }
 
 // GET without following redirects; returns status and Location header.

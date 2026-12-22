@@ -36,12 +36,14 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
       for (const d of docs) blocks.push(await documentBlock(d, save))
       card.stage = 'Drafting tasks'
       await save()
-      const { text, segments } = await ask(card, docs, blocks, ctx)
+      const { text, segments, cutOff } = await ask(card, docs, blocks, ctx)
       const drafts = parse(text, segments, docs, ctx, card)
       // Keep decisions already made; replace only drafts still waiting.
       const kept = (card.drafts || []).filter(x => x.status !== 'pending')
       card.drafts = kept.concat(drafts.filter(n => !kept.some(k => sameTask(k, n))))
-      card.draftNote = drafts.length ? null : (noTasksReason(text) || 'Claude found no recurring maintenance in the confirmed manuals.')
+      // A cut-off answer is not "no maintenance": say what happened.
+      if (cutOff && !drafts.length) throw new Error('Claude\'s answer was cut off before the first task. Try Draft again.')
+      card.draftNote = cutOff ? 'Claude\'s answer was cut off, so tasks may be missing. Draft again adds any new ones.' : drafts.length ? null : (noTasksReason(text) || 'Claude found no recurring maintenance in the confirmed manuals.')
       const miss = /MISSING:\s*(.+)/i.exec(text)
       card.missingDoc = miss && !/^none\b/i.test(miss[1].trim()) ? miss[1].trim().replace(/^["']|["']$/g, '').slice(0, 200) : null
       card.draftState = 'ready'
@@ -125,10 +127,13 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
 
     const data = await anthropic({
       model: draftModel(),
-      max_tokens: 8000,
+      max_tokens: 20000, // includes thinking
+      output_config: { effort: 'high' },
       messages: [{ role: 'user', content: blocks.concat({ type: 'text', text: prompt }) }]
     })
-    if (data.stop_reason === 'max_tokens') log('drafting answer reached its length limit; later tasks may be missing')
+    if (data.stop_reason === 'refusal') throw new Error('Claude declined to draft from these manuals')
+    const cutOff = data.stop_reason === 'max_tokens'
+    if (cutOff) log('drafting answer reached its length limit; later tasks may be missing')
     // Rebuild the full text, remembering where each block's citations fall.
     let text = ''
     const segments = []
@@ -137,7 +142,7 @@ function createDrafts ({ dataDir, drive, anthropic, uploadFile, draftModel, vess
       segments.push({ start: text.length, end: text.length + b.text.length, citations: b.citations || [] })
       text += b.text
     }
-    return { text, segments }
+    return { text, segments, cutOff }
   }
 
   function parse (text, segments, docs, ctx, card) {

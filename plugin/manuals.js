@@ -221,7 +221,8 @@ function createManuals ({ dataDir, drive, anthropic, drafts, searchModel, maxDoc
     for (let turn = 0; turn < 4; turn++) {
       data = await anthropic({
         model: searchModel(),
-        max_tokens: 4000,
+        max_tokens: 16000,
+        output_config: { effort: 'high' },
         messages,
         tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: maxSearches() }]
       })

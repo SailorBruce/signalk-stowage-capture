@@ -1,8 +1,9 @@
 {
   "name": "signalk-stowage-capture",
-  "version": "0.3.0",
-  "description": "Snap a photo of a spare part, consumable or piece of equipment: add parts to signalk-stowage-mgmt (optionally linked to maintenance tasks) or equipment to signalk-advanced-maintenance-tracker.",
+  "version": "0.4.0-beta.3",
+  "description": "Snap a photo of a spare part or a piece of equipment: Claude identifies it, adds parts to Stowage Management (linked to maintenance tasks), and adds equipment to the Advanced Maintenance Tracker. Optionally finds its manuals, files them in Google Drive (needs rclone) and drafts a maintenance schedule.",
   "author": "SailorBruce",
+  "license": "MIT",
   "homepage": "https://github.com/SailorBruce/signalk-stowage-capture#readme",
   "repository": {
     "type": "git",
@@ -12,18 +13,27 @@
     "url": "https://github.com/SailorBruce/signalk-stowage-capture/issues"
   },
   "main": "plugin/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:integration": "node --test test/integration/*.test.js"
+  },
   "keywords": [
     "signalk-node-server-plugin",
     "signalk-webapp",
-    "signalk-category-utility"
+    "signalk-category-utility",
+    "signalk",
+    "boat",
+    "inventory",
+    "spares",
+    "maintenance",
+    "nameplate",
+    "claude"
   ],
   "signalk": {
     "displayName": "Stowage Capture",
     "appIcon": "./assets/icons/icon-512.png",
-    "requires": [
-      "signalk-stowage-mgmt"
-    ],
     "recommends": [
+      "signalk-stowage-mgmt",
       "signalk-advanced-maintenance-tracker"
     ]
   },
@@ -34,9 +44,10 @@
   "files": [
     "plugin",
     "public",
+    "test",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "LICENSE-signalk-backup-server"
-  ],
-  "license": "MIT"
+  ]
 }

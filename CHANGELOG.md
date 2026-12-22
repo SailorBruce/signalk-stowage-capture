@@ -1,0 +1,39 @@
+# Changelog
+
+## 0.4.0 (unreleased)
+
+Getting ready for the Signal K App Store.
+
+- Stowage Management and the Advanced Maintenance Tracker are now both recommended rather than required. The app works with either one: without Stowage Management it opens on Add equipment, and with neither it says which to install.
+- When the maintenance tracker isn't installed, the Add equipment tab says so and names the plugin.
+- rclone, which finding manuals needs and the App Store can't install, is checked at startup. The Review manuals screen says when it's missing, with install steps and a **Check again** button, instead of failing at the end of the Drive sign-in. The settings page shows the version found, and the plugin status line says when it's missing. The README has a new "Finding manuals: what you need" section with install steps for Raspberry Pi OS, Docker, macOS and Windows.
+- After **Start over**, the Add equipment tab still explains that equipment needs an admin login (it said "not reachable" before).
+- Two Claude model settings instead of four: a **quick model** (default `claude-haiku-5-5`) for Add item and the first look at equipment, and a **careful model** (default `claude-opus-5-6`) for nameplate close-ups, finding manuals and drafting tasks. Saved settings are updated on the first start, and a model you chose is kept.
+- Longer answer limits, because newer models count their thinking toward them. A drafting answer that is cut off now says so, instead of reporting that the manuals have no maintenance.
+- Every setting has a default, and the plugin starts with a minimal app object, as test harnesses use.
+- Tests: `npm test` runs 52 unit tests with Node's built-in test runner (plugin lifecycle and access levels, routes, cleaning Claude's answers, Drive filing, drafting, the photo store, the Drive sign-in), and `npm run test:integration` checks a running server. They ship in the package.
+- Signal K plugin CI on every push, CHANGELOG.md, and README badges.
+
+## 0.3.0 (2026-12-20)
+
+- Read/Write users can add items and review manuals (Signal K server 2.31.0 or later, Stowage Management 1.4.1). Connecting Google Drive stays admin-only.
+- The Add item / Add equipment switch always shows. When the maintenance tracker refuses the login (it accepts admins only), the Add equipment tab says that adding equipment needs an admin login and offers to sign in as another user.
+- The location picker is a tree that starts collapsed, grouped by site when Stowage Management has several.
+- A photo store for maintenance log notes: `POST /media` stores a JPEG, `GET /media/<sha256>.jpg` serves it.
+- New app icon; MIT license; generic defaults (the boat description starts blank); requirements and costs in the README.
+
+## 0.2.0 (2026-12-11)
+
+- **Add equipment:** photograph a device and its nameplate; Claude reads brand, model and serial number (with a close-up read of the plate, across several photos for wrap-around labels) and creates an equipment record in the Advanced Maintenance Tracker, or adds ticked details to an existing one, or records it as a spare.
+- **Finding manuals:** a web search for the manufacturer's documents, downloaded and checked to be real PDFs, filed with rclone in a Google Drive staging folder (loose for one, in a folder named for the equipment for two or more). Review manuals lets you confirm or reject each one, look for more with a note of what to find, or add a PDF yourself.
+- **Drafting maintenance tasks:** once the manuals are checked, Claude reads them with citations and drafts tasks with the page and sentence each interval came from, for you to approve, edit or reject. Approved tasks are created in the tracker; existing tasks are never changed.
+- Add item: hints tied to the fields Claude is unsure of, photo guidance, up to four photos at once, and fresh inventory reads so a stale list can't overwrite a quantity.
+
+## 0.1.1 (2026-12-04)
+
+- Fixes identification with current Claude models, which reject a forced tool choice.
+- The location screen's button reads "Pick a location" until one is chosen.
+
+## 0.1.0 (2026-12-04)
+
+- First version: photograph a part, pick a location, confirm what Claude identified (name, part number, tags, consumable details, duplicate check, maintenance task links) and save it to Stowage Management.

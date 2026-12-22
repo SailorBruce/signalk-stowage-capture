@@ -6,6 +6,7 @@
   'use strict'
 
   var CAPTURE = '/plugins/signalk-stowage-capture'
+  var README = 'https://github.com/SailorBruce/signalk-stowage-capture'
   var STOWAGE = '/plugins/signalk-stowage-mgmt'
   var TRACKER = '/plugins/signalk-advanced-maintenance-tracker/api'
   var AI_EDGE = 1568 // px, long edge sent to Claude and stored as attachment
@@ -27,6 +28,13 @@
       tasks: keep.tasks === undefined ? null : keep.tasks,
       equipment: keep.equipment === undefined ? null : keep.equipment,
       kind: keep.kind || 'item', // 'item' or 'equipment'
+      // Which companion plugins answered when the app loaded (kept across
+      // Start over): stowageMissing is 'missing' (not installed) or 'down';
+      // trackerDenied means the tracker refused this login (it is admin-only).
+      stowageMissing: keep.stowageMissing || false,
+      trackerDenied: keep.trackerDenied || false,
+      trackerMissing: keep.trackerMissing || false,
+      who: keep.who || null,
       eqForm: null,
       photos: [],
       hint: '',
@@ -132,6 +140,7 @@
   // Management calls fail too and bring up the sign-in screen.)
   function trackerDown (e) {
     S.trackerDenied = isAuth(e)
+    S.trackerMissing = !!(e && e.status === 404)
     if (S.trackerDenied && !S.who) {
       // Who is signed in, to say so on the Add equipment tab.
       api('GET', '/skServer/loginStatus').then(function (r) { S.who = r || null; if (S.step === 'capture') rerender() }, function () {})
@@ -172,12 +181,21 @@
     return api('GET', STOWAGE + '/sites').then(function (v) { return Array.isArray(v) ? v : [] }, function () { return [] })
   }
 
+  // Stowage Management is recommended, not required: without it the app still
+  // adds equipment. A sign-in problem still goes to the sign-in screen.
+  function stowageDown (e) {
+    if (isAuth(e)) throw e
+    S.stowageMissing = e && e.status === 404 ? 'missing' : 'down'
+    return []
+  }
+
   function loadAll () {
+    S.stowageMissing = false
     return Promise.all([
       api('GET', CAPTURE + '/status').catch(function (e) { if (isAuth(e)) throw e; return { configured: false, consumableCategory: 'Consumable', missing: true } }),
-      api('GET', STOWAGE + '/locations'),
-      api('GET', STOWAGE + '/categories'),
-      api('GET', STOWAGE + '/items'),
+      api('GET', STOWAGE + '/locations').catch(stowageDown),
+      api('GET', STOWAGE + '/categories').catch(stowageDown),
+      api('GET', STOWAGE + '/items').catch(stowageDown),
       loadTasks(),
       loadEquipment(),
       loadSites()
@@ -226,7 +244,14 @@
   function eqBySlug (slug) { return (S.equipment || []).filter(function (e) { return e.slug === slug })[0] || null }
 
   function start () {
-    loadAll().then(function () { S.step = 'capture'; render() }).catch(function (e) {
+    loadAll().then(function () {
+      if (S.stowageMissing && !S.equipment && !S.trackerDenied) {
+        // Neither companion plugin can be used: nothing to add things to.
+        S.step = 'error'; S.fatal = null; render(); return
+      }
+      if (S.stowageMissing) S.kind = 'equipment'
+      S.step = 'capture'; render()
+    }).catch(function (e) {
       if (isAuth(e)) { S.step = 'login'; render(); return }
       S.step = 'error'; S.fatal = e.message; render()
     })
@@ -506,6 +531,15 @@
     loading: function () { return '<p class="muted center pad"><span class="spinner"></span> Loading inventory…</p>' },
 
     error: function () {
+      if (!S.fatal) {
+        return '<div class="card"><h2>Stowage Capture needs a companion plugin</h2>' +
+          '<p>Install and enable at least one of these from the Signal K App Store:</p><ul>' +
+          '<li><b>Stowage Management</b> (signalk-stowage-mgmt), to add spare parts and supplies to your inventory</li>' +
+          '<li><b>Advanced Maintenance Tracker</b> (signalk-advanced-maintenance-tracker), to add equipment, find its manuals and draft maintenance tasks</li></ul>' +
+          '<p class="muted small">Stowage Management: ' + (S.stowageMissing === 'missing' ? 'not installed or not enabled' : 'not reachable') +
+          '. Maintenance tracker: ' + (S.trackerMissing ? 'not installed or not enabled' : 'not reachable') + '.</p>' +
+          '<button class="primary" data-act="retry">Try again</button></div>'
+      }
       return '<div class="card"><h2>Can’t reach Stowage Management</h2><p>' + esc(S.fatal) +
         '</p><p class="muted small">Check that signalk-stowage-mgmt is installed and enabled on this server.</p>' +
         '<button class="primary" data-act="retry">Try again</button></div>'
@@ -526,7 +560,12 @@
       // also needs the maintenance tracker; when it can't be reached (or only
       // accepts admins), say so on that tab rather than hiding the choice.
       var canEq = !!S.equipment
-      if (canEq || (S.status && !S.status.missing)) {
+      var canItem = !S.stowageMissing
+      if (!canItem) {
+        eq = true
+        h += '<p class="muted small">Add item needs <b>Stowage Management</b> (signalk-stowage-mgmt)' +
+          (S.stowageMissing === 'missing' ? '. Install it from the App Store to add spare parts and supplies.' : ', which isn’t answering right now.') + '</p>'
+      } else if (canEq || (S.status && !S.status.missing)) {
         h += '<div class="chips kind">' +
           '<span class="chip ' + (eq ? 'off' : '') + '" data-act="kind" data-k="item">📦 Add item</span>' +
           '<span class="chip ' + (eq ? '' : 'off') + '" data-act="kind" data-k="equipment">⚙️ Add equipment</span></div>'
@@ -541,7 +580,9 @@
           ? '<div class="banner warn">Adding equipment needs a Signal K admin login, because the maintenance tracker only accepts admins' +
             (S.who && S.who.username ? '. You’re signed in as <b>' + esc(S.who.username) + '</b>' + (S.who.userLevel ? ' (' + esc(S.who.userLevel) + ')' : '') : '') +
             '.<p><button data-act="switchuser">Sign in as another user</button></p></div>'
-          : '<div class="banner warn">The maintenance tracker isn’t reachable, so equipment can’t be added right now. Check that it’s enabled in Signal K, then <button class="link" data-act="retry">try again</button>.</div>'
+          : S.trackerMissing
+            ? '<div class="banner warn">Adding equipment needs the <b>Advanced Maintenance Tracker</b> plugin (signalk-advanced-maintenance-tracker). Install and enable it from the App Store, then <button class="link" data-act="retry">try again</button>.</div>'
+            : '<div class="banner warn">The maintenance tracker isn’t reachable, so equipment can’t be added right now. Check that it’s enabled in Signal K, then <button class="link" data-act="retry">try again</button>.</div>'
       }
       if (S.status && S.status.missing) h += '<div class="banner warn">The capture plugin isn’t enabled — you can still add items, but without automatic identification.</div>'
       else if (S.status && !S.status.configured) h += '<div class="banner warn">No Anthropic API key set in the plugin settings, so you’ll fill in the details yourself.</div>'
@@ -602,7 +643,7 @@
       }
       h += eqRadio('new', f.mode === 'new', 'Add as new equipment', match ? 'A second unit, or a replacement recorded separately' : '')
       if (match) h += eqRadio('update', f.mode === 'update', 'Add details to the existing record', 'Only the changes you tick below')
-      h += eqRadio('spare', false, 'Put it in inventory as a spare', spare ? 'Inventory already has: ' + spare.name : 'Opens Add item with these details')
+      if (!S.stowageMissing) h += eqRadio('spare', false, 'Put it in inventory as a spare', spare ? 'Inventory already has: ' + spare.name : 'Opens Add item with these details')
       if (!match && S.equipment && S.equipment.length) {
         h += '<select data-act="pickmatch" style="margin-top:8px"><option value="">Or pick existing equipment to add details to…</option>' +
           S.equipment.map(function (e) { return '<option value="' + esc(e.slug) + '">' + esc(e.name + (e.model ? ' — ' + e.model : '')) + '</option>' }).join('') + '</select>'
@@ -938,6 +979,19 @@
     d = d || {}
     var a = d.auth || {}
     var h = '<div class="card"><b>Google Drive</b>'
+    var rc = d.rclone || {}
+    if (rc.checked && !rc.found) {
+      // rclone is a separate program; without it nothing below can work, so
+      // say that first instead of failing at the last step.
+      return h + '<div class="banner warn"><b>Finding manuals needs rclone on the Signal K server.</b> ' +
+        'rclone is a separate program (<a href="https://rclone.org" target="_blank" rel="noopener">rclone.org</a>) that the App Store can’t install. ' +
+        (rc.error === 'not found' ? 'It wasn’t found as <code>' + esc(rc.path || 'rclone') + '</code>.' : 'Running <code>' + esc(rc.path || 'rclone') + '</code> failed: ' + esc(rc.error || '')) +
+        '</div><p class="small">Install it on the server, or set its full path under <i>rclone command</i> in the plugin settings, then check again. ' +
+        'The steps for Raspberry Pi OS, Docker, macOS and Windows are in ' +
+        '<a href="' + README + '#finding-manuals-what-you-need" target="_blank" rel="noopener">Finding manuals: what you need</a>.</p>' +
+        '<p><button data-act="rclonecheck">Check again</button></p>' +
+        '<p class="small muted">Everything else in the app works without it.</p></div>'
+    }
     if (!d.connected && S.driveFinishing) {
       h += '<p class="small muted"><span class="spinner"></span> Finishing: saving the connection and creating the staging folder…</p>'
     } else if (d.connected) {
@@ -1127,8 +1181,8 @@
   function draftById (c, id) { return (c.drafts || []).filter(function (d) { return d.id === id })[0] }
 
   var manualsTimer = null
-  function loadManuals () {
-    return api('GET', CAPTURE + '/manuals').then(function (r) {
+  function loadManuals (recheck) {
+    return api('GET', CAPTURE + '/manuals' + (recheck === true ? '?recheck=1' : '')).then(function (r) {
       S.manuals = r
       S.status.review = r.cards.filter(function (c) { return c.state !== 'done' }).length
       S.status.drive = !!(r.drive && r.drive.connected)
@@ -1452,7 +1506,7 @@
     save: function () { save() },
     kind: function (el) {
       var k = el.getAttribute('data-k')
-      if (k === S.kind) return
+      if (k === S.kind || (k === 'item' && S.stowageMissing)) return
       S.kind = k; S.ai = { state: 'idle', result: null, error: null }; S.form = null; S.eqForm = null
       rerender()
     },
@@ -1501,6 +1555,13 @@
       }, function (e) { toast(e.message) })
     },
     drivecancel: function () { api('POST', CAPTURE + '/drive/cancel').then(loadManuals).then(rerender) },
+    rclonecheck: function () {
+      loadManuals(true).then(function () {
+        var rc = S.manuals && S.manuals.drive && S.manuals.drive.rclone
+        toast(rc && rc.found ? 'rclone found' + (rc.version ? ': v' + rc.version : '') : 'rclone still not found')
+        rerender()
+      })
+    },
     drivedisconnect: function () {
       if (!window.confirm('Disconnect Google Drive? Files already in Drive stay there.')) return
       api('POST', CAPTURE + '/drive/disconnect').then(loadManuals).then(rerender)
@@ -1589,7 +1650,8 @@
     },
     saveeq: function () { saveEquipment() },
     newitem: function () {
-      var keep = { status: S.status, locations: S.locations, sites: S.sites, categories: S.categories, items: S.items, tasks: S.tasks, locId: S.locId, equipment: S.equipment, kind: S.kind }
+      var keep = { status: S.status, locations: S.locations, sites: S.sites, categories: S.categories, items: S.items, tasks: S.tasks, locId: S.locId, equipment: S.equipment, kind: S.kind,
+        stowageMissing: S.stowageMissing, trackerDenied: S.trackerDenied, trackerMissing: S.trackerMissing, who: S.who }
       var idx = S._locById
       S = freshState(keep); S._locById = idx; S.step = 'capture'; render()
     }

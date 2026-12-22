@@ -19,8 +19,16 @@
  *   GET  /media/:id           -> serve a stored JPEG
  */
 
-const DEFAULT_MODEL = 'claude-sonnet-5-5'
-const DEFAULT_EQUIPMENT_MODEL = 'claude-opus-5-5'
+// Two models: a quick one for photos whose answer is checked on screen, and a
+// careful one for the once-per-equipment work (nameplates, manuals, drafts).
+const DEFAULT_MODEL = 'claude-haiku-5-5'
+const DEFAULT_CAREFUL_MODEL = 'claude-opus-5-6'
+// Settings saved before 0.4.0-beta.3 had four models, with these defaults.
+const OLD_CAREFUL_DEFAULT = 'claude-opus-5-5'
+// Newer models think before answering, and that counts toward max_tokens, so
+// the limits leave room for it. They are caps: unused tokens aren't billed.
+const MAX_TOKENS_PHOTO = 8000
+const MAX_TOKENS_EQUIPMENT = 16000
 // Fields Claude may attach a check to when identifying an item.
 const ITEM_CHECK_FIELDS = ['name', 'quantity', 'part_number', 'expires_at', 'location', 'tags', 'maintenance_tasks', 'other']
 const VERSION = require('../package.json').version
@@ -30,13 +38,13 @@ const vesselLine = v => (v || '').trim() ? `About the boat: ${v.trim()}` : ''
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 const MAX_BODY = 25 * 1024 * 1024
 const MAX_PDF_BODY = 90 * 1024 * 1024 // a manual added from the phone, base64
-const DEFAULT_SEARCH_MODEL = 'claude-sonnet-5-5'
 const DEFAULT_STAGING = 'advanced-maintenance-tracker-staging'
 const { createDrive } = require('./drive')
 const { createManuals } = require('./manuals')
 const { createDrafts } = require('./drafts')
 const { createMedia } = require('./media')
-const DEFAULT_DRAFT_MODEL = 'claude-opus-5-5'
+
+const RCLONE_HELP = 'Only for finding manuals and filing them in Google Drive. rclone is a separate program (rclone.org) that the App Store can\'t install: see "Finding manuals: what you need" in the README. Leave as rclone if it is on the server\'s PATH, or give its full path, e.g. /home/node/.signalk/bin/rclone in the Docker image.'
 const MAX_IMAGES = 4
 
 // Signal K treats a plugin's routes as admin-only unless they are registered
@@ -62,6 +70,10 @@ function withRouteAccess (router) {
 }
 
 module.exports = function (app) {
+  // Test harnesses (the plugin registry, CI) may pass a minimal app object.
+  for (const k of ['debug', 'error', 'setPluginStatus', 'setPluginError']) {
+    if (typeof app[k] !== 'function') app[k] = () => {}
+  }
   const plugin = {
     id: 'signalk-stowage-capture',
     name: 'Stowage Capture',
@@ -70,40 +82,30 @@ module.exports = function (app) {
 
   let options = {}
   let drive = null
+  let runCount = 0 // bumped by start and stop, so late async results are dropped
   let manuals = null
   let media = null
 
-  plugin.schema = {
+  const SCHEMA = {
     type: 'object',
     properties: {
       anthropicApiKey: {
         type: 'string',
         title: 'Anthropic API key',
+        default: '',
         description: 'Used server-side only, to identify items from photos. Leave blank to use the ANTHROPIC_API_KEY environment variable. Without a key the app still works, but you type the details yourself.'
       },
       model: {
         type: 'string',
-        title: 'Claude model for parts (Add item)',
+        title: 'Quick model',
         default: DEFAULT_MODEL,
-        description: 'claude-sonnet-5-5 reads part numbers well; claude-haiku-5-5 is cheaper and faster.'
+        description: 'Reads everyday photos, where you check the answer on screen: Add item, and the first look at equipment. Default ' + DEFAULT_MODEL + ' (fast and cheap).'
       },
       equipmentModel: {
         type: 'string',
-        title: 'Claude model for nameplate close-ups (Add equipment)',
-        default: DEFAULT_EQUIPMENT_MODEL,
-        description: 'Reads the serial number from a close-up of the plate, where accuracy matters most. The first look at the photos (what it is, duplicates, where the plate is) uses the parts model above, which is faster.'
-      },
-      draftModel: {
-        type: 'string',
-        title: 'Claude model for drafting maintenance tasks',
-        default: DEFAULT_DRAFT_MODEL,
-        description: 'Reads the confirmed manuals and drafts the schedule. Accuracy matters most here, so this defaults to the most capable model.'
-      },
-      searchModel: {
-        type: 'string',
-        title: 'Claude model for finding manuals',
-        default: DEFAULT_SEARCH_MODEL,
-        description: 'Searches the web for the manufacturer\'s manuals after equipment is added.'
+        title: 'Careful model',
+        default: DEFAULT_CAREFUL_MODEL,
+        description: 'Does the work that runs once per piece of equipment, where a mistake is harder to spot: nameplate close-ups, finding manuals and drafting maintenance tasks. Default ' + DEFAULT_CAREFUL_MODEL + '.'
       },
       maxDocs: {
         type: 'number',
@@ -119,17 +121,19 @@ module.exports = function (app) {
       googleClientId: {
         type: 'string',
         title: 'Google OAuth client ID',
+        default: '',
         description: 'From your own Google Cloud project (APIs & Services, Credentials, an OAuth client of type Desktop app). rclone\'s shared client is rate-limited and being retired, so this is needed to connect Drive.'
       },
       googleClientSecret: {
         type: 'string',
-        title: 'Google OAuth client secret'
+        title: 'Google OAuth client secret',
+        default: ''
       },
       rclonePath: {
         type: 'string',
         title: 'rclone command',
         default: 'rclone',
-        description: 'Used to file manuals in Google Drive. Connect Drive from the app\'s Review screen.'
+        description: RCLONE_HELP
       },
       stagingFolder: {
         type: 'string',
@@ -153,11 +157,26 @@ module.exports = function (app) {
   }
 
   // Mask the key in the Signal K admin UI.
+  // The settings page says whether rclone was found, so a missing one is
+  // noticed here rather than halfway through connecting Drive.
+  plugin.schema = () => {
+    const s = JSON.parse(JSON.stringify(SCHEMA))
+    const r = drive && drive.status().rclone
+    if (r && r.checked) {
+      s.properties.rclonePath.description = RCLONE_HELP + (r.found
+        ? ` Found: rclone ${r.version ? 'v' + r.version : ''} (${r.path}).`
+        : ` Not found on this server (${r.path}): finding manuals is off until rclone is installed.`)
+    }
+    return s
+  }
+
   plugin.uiSchema = { anthropicApiKey: { 'ui:widget': 'password' }, googleClientSecret: { 'ui:widget': 'password' } }
 
   plugin.start = function (opts) {
-    options = opts || {}
-    const dataDir = app.getDataDirPath()
+    options = upgradeOptions(opts || {})
+    const dataDir = typeof app.getDataDirPath === 'function'
+      ? app.getDataDirPath()
+      : require('path').join(require('os').tmpdir(), 'signalk-stowage-capture')
     media = createMedia({ dataDir, log: m => app.debug(m) })
     drive = createDrive({
       dataDir,
@@ -173,7 +192,7 @@ module.exports = function (app) {
       drive,
       anthropic,
       uploadFile,
-      draftModel: () => (options.draftModel || DEFAULT_DRAFT_MODEL).trim(),
+      draftModel: carefulModel,
       vessel: () => options.vesselContext ?? DEFAULT_VESSEL,
       log: m => app.debug(m),
       error: m => app.error(m)
@@ -183,7 +202,7 @@ module.exports = function (app) {
       drive,
       anthropic,
       drafts,
-      searchModel: () => (options.searchModel || DEFAULT_SEARCH_MODEL).trim(),
+      searchModel: carefulModel,
       maxDocs: () => clampInt(options.maxDocs, 1, 8, 4),
       maxSearches: () => clampInt(options.maxSearches, 1, 15, 5),
       vessel: () => options.vesselContext ?? DEFAULT_VESSEL,
@@ -194,11 +213,18 @@ module.exports = function (app) {
     // used for a week.
     clearInterval(keepAliveTimer)
     keepAliveTimer = setInterval(() => drive.keepAlive(), 24 * 3600 * 1000)
-    app.setPluginStatus(apiKey() ? `Ready, v${VERSION} (${model()}; nameplates ${equipmentModel()})` : `Running v${VERSION}, no API key: manual entry only`)
+    const base = apiKey() ? `Ready, v${VERSION} (${model()}; careful work ${carefulModel()})` : `Running v${VERSION}, no API key: manual entry only`
+    app.setPluginStatus(base)
+    const run = ++runCount
+    drive.checkRclone().then(r => {
+      if (run !== runCount) return // stopped or restarted meanwhile
+      app.setPluginStatus(base + (r.found ? `. rclone ${r.version ? 'v' + r.version : 'found'}` : '. Finding manuals needs rclone (not installed)'))
+    }, () => {})
   }
 
   let keepAliveTimer = null
   plugin.stop = function () {
+    runCount++
     if (drive) drive.cancelAuthorize()
     clearInterval(keepAliveTimer)
   }
@@ -211,8 +237,23 @@ module.exports = function (app) {
   function model () {
     return (options.model || DEFAULT_MODEL).trim()
   }
-  function equipmentModel () {
-    return (options.equipmentModel || DEFAULT_EQUIPMENT_MODEL).trim()
+  function carefulModel () {
+    return (options.equipmentModel || DEFAULT_CAREFUL_MODEL).trim()
+  }
+
+  // Settings saved when there were four models still have draftModel and
+  // searchModel. Drop those, move the old default to the new one, keep a model
+  // someone chose, and save, so the settings page shows what is used. This runs
+  // once: afterwards the old keys are gone and any model typed in is kept.
+  function upgradeOptions (o) {
+    if (!('draftModel' in o) && !('searchModel' in o)) return o
+    const { draftModel, searchModel, ...rest } = o
+    const chosen = [o.equipmentModel, draftModel].map(m => String(m || '').trim()).find(m => m && m !== OLD_CAREFUL_DEFAULT)
+    rest.equipmentModel = chosen || DEFAULT_CAREFUL_MODEL
+    if (typeof app.savePluginOptions === 'function') {
+      app.savePluginOptions(rest, e => { if (e) app.error('Could not save the updated model settings: ' + (e.message || e)) })
+    }
+    return rest
   }
 
   plugin.registerWithRouter = function (signalkRouter) {
@@ -224,7 +265,7 @@ module.exports = function (app) {
         drive: drive ? drive.connected() : false,
         review: manuals ? manuals.list().filter(c => c.state !== 'done').length : 0,
         model: model(),
-        equipmentModel: equipmentModel(),
+        equipmentModel: carefulModel(),
         consumableCategory: (options.consumableCategory || 'Consumable').trim()
       })
     })
@@ -333,7 +374,11 @@ module.exports = function (app) {
       }
     })
 
-    router.get('/drive', (req, res) => { if (ready(res)) res.json(drive.status()) })
+    router.get('/drive', async (req, res) => {
+      if (!ready(res)) return
+      await drive.checkRclone(req.query && req.query.recheck === '1')
+      res.json(drive.status())
+    })
     router.post('/drive/connect', async (req, res) => {
       if (!ready(res)) return
       try { res.json(await drive.startAuthorize()) } catch (e) { fail(res, e) }
@@ -361,7 +406,11 @@ module.exports = function (app) {
     })
 
     // ----- manual search and review -----
-    router.get('/manuals', (req, res) => { if (ready(res)) res.json({ cards: manuals.list(), types: manuals.DOC_TYPES, drive: drive.status() }) })
+    router.get('/manuals', async (req, res) => {
+      if (!ready(res)) return
+      await drive.checkRclone(req.query && req.query.recheck === '1')
+      res.json({ cards: manuals.list(), types: manuals.DOC_TYPES, drive: drive.status() })
+    })
     router.post('/manuals/search', async (req, res) => {
       if (!ready(res)) return
       try {
@@ -522,7 +571,7 @@ module.exports = function (app) {
       },
       body: JSON.stringify({
         model: model(),
-        max_tokens: 2000,
+        max_tokens: MAX_TOKENS_PHOTO,
         tools: [TOOL],
         // 'auto', not a forced tool: newer models reject tool_choice type
         // "tool"/"any". The prompt asks for record_item only, and a JSON text
@@ -705,7 +754,7 @@ module.exports = function (app) {
     content.push({ type: 'text', text: ctx })
 
     const t0 = Date.now()
-    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: 6000, model: model() })
+    const r = await claudeJson({ content, schema: EQUIPMENT_SCHEMA, maxTokens: MAX_TOKENS_EQUIPMENT, model: model() })
     const out = sanitizeEquipment(r, { equipment, tags, items, photos: images.length })
     out.elapsed_ms = Date.now() - t0
     app.debug(`identify-equipment: ${model()} in ${out.elapsed_ms} ms`)
@@ -726,11 +775,11 @@ module.exports = function (app) {
       ].join('\n')
     })
     const t0 = Date.now()
-    const r = await claudeJson({ content, schema: PLATE_SCHEMA, maxTokens: 2000, model: equipmentModel() })
+    const r = await claudeJson({ content, schema: PLATE_SCHEMA, maxTokens: MAX_TOKENS_PHOTO, model: carefulModel(), effort: 'high' })
     const out = plateFields(r)
     out.checks = cleanChecks(r.checks)
     out.elapsed_ms = Date.now() - t0
-    app.debug(`read-plate: ${equipmentModel()} in ${out.elapsed_ms} ms`)
+    app.debug(`read-plate: ${carefulModel()} in ${out.elapsed_ms} ms`)
     return out
   }
 
@@ -802,11 +851,11 @@ module.exports = function (app) {
    * (output_config.format). If the API or model refuses that parameter, ask
    * again with the schema in the prompt and take the JSON from the text.
    */
-  async function claudeJson ({ content, schema, maxTokens, model: useModel }) {
+  async function claudeJson ({ content, schema, maxTokens, model: useModel, effort }) {
     const base = { model: useModel || model(), max_tokens: maxTokens, messages: [{ role: 'user', content }] }
     let data
     try {
-      data = await anthropic({ ...base, output_config: { format: { type: 'json_schema', schema } } })
+      data = await anthropic({ ...base, output_config: { ...(effort ? { effort } : {}), format: { type: 'json_schema', schema } } })
     } catch (e) {
       if (!(e.status === 400 && /output_config|format|schema/i.test(e.message))) throw e
       app.debug(`structured outputs refused (${e.message}); falling back to a JSON prompt`)
@@ -851,6 +900,18 @@ module.exports = function (app) {
   }
 
   async function anthropic (payload) {
+    try {
+      return await anthropicOnce(payload)
+    } catch (e) {
+      // An older model may not know the effort setting; do without it.
+      const oc = payload.output_config
+      if (!(oc && oc.effort && e.status === 400 && /effort/i.test(e.message))) throw e
+      const { effort, ...others } = oc
+      const { output_config: _, ...rest } = payload
+      return anthropicOnce(Object.keys(others).length ? { ...rest, output_config: others } : rest)
+    }
+  }
+  async function anthropicOnce (payload) {
     const res = await fetch(ANTHROPIC_URL, {
       method: 'POST',
       headers: {

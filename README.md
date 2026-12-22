@@ -1,6 +1,15 @@
-# signalk-stowage-capture
+# Stowage Capture for Signal K
 
-Photograph a spare part, consumable or supply on your phone, say where it's being stowed, confirm the details, and it lands in [signalk-stowage-mgmt](https://www.npmjs.com/package/signalk-stowage-mgmt). It can optionally be linked to the [signalk-advanced-maintenance-tracker](https://www.npmjs.com/package/signalk-advanced-maintenance-tracker) tasks that use it.
+[![npm version](https://img.shields.io/npm/v/signalk-stowage-capture.svg)](https://www.npmjs.com/package/signalk-stowage-capture)
+[![SignalK Plugin CI](https://github.com/SailorBruce/signalk-stowage-capture/actions/workflows/plugin-ci.yml/badge.svg)](https://github.com/SailorBruce/signalk-stowage-capture/actions/workflows/plugin-ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Point your phone at a spare part or a piece of equipment aboard, and Claude does the typing.
+
+- **Add item:** photograph a spare part, consumable or supply, say where it's being stowed, confirm the details, and it lands in [Stowage Management](https://www.npmjs.com/package/signalk-stowage-mgmt), with tags, a restock target and links to the [maintenance tasks](https://www.npmjs.com/package/signalk-advanced-maintenance-tracker) that use it.
+- **Add equipment:** photograph a device and its nameplate, and Claude reads the brand, model and serial number into an equipment record in the [Advanced Maintenance Tracker](https://www.npmjs.com/package/signalk-advanced-maintenance-tracker). Optionally it finds the manuals, files them in your Google Drive for checking, and drafts a maintenance schedule from them for you to approve.
+
+Each feature needs its companion plugin; install either or both. It runs on your Signal K server and works in any phone browser. You need your own [Anthropic API key](https://console.anthropic.com/) for the photo reading (or you can type everything yourself).
 
 ## Flow
 
@@ -21,32 +30,66 @@ Without an API key everything still works; you type the details yourself.
 
 ## Add equipment
 
-When signalk-advanced-maintenance-tracker is reachable, the photo screen has an **Add item / Add equipment** switch. Add equipment reads the device's nameplate and creates an equipment record in the tracker:
+The photo screen has an **Add item / Add equipment** switch. Add equipment reads the device's nameplate and creates an equipment record in the tracker:
 
 1. Photograph the whole unit, then a close-up of its nameplate (the screen shows both steps). The photos are used only to read the plate and are not kept.
    Claude first transcribes the whole plate, then picks the fields from it. The plate is then read again from close-ups of every photo that shows part of it (a label wrapped round a cylinder is often spread over several), all in one call: each is cut from the full-size original when the label is a small part of its photo, or sent as it is when it already fills the frame. Dates written on the unit, such as an install date in marker pen, fill the install date. The confirm screen shows how long each read took. If the serial number still isn't read, the confirm screen says so and offers a retake.
 2. Confirm brand, model, serial number, dates, description and tags.
 3. If the equipment looks like an existing record, choose: **Add as new equipment**, **Add details to the existing record** (only the changes you tick; blank fields start ticked, changes start unticked, a new description is added after the old one), or **Put it in inventory as a spare** (opens Add item with the details filled in).
 
-New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. The first look at the photos (what it is, duplicates, where the plate is) uses the parts model (default claude-sonnet-5-5) for speed; the serial number is then always read from a close-up by the nameplate model (default claude-opus-5-5). Both use the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
+New records are created without a slug, so the tracker picks a unique one and can never overwrite an existing record. The first look at the photos (what it is, duplicates, where the plate is) uses the quick model; the serial number is then always read from a close-up by the careful model (see [Which Claude model does what](#which-claude-model-does-what)). Both use the Anthropic API's structured outputs, with a plain JSON prompt as a fallback if the model refuses that parameter.
 
 ### Finding manuals
 
-With **Find manuals** on, saving the equipment starts a background search on the server: Claude (the "finding manuals" model, default claude-sonnet-5-5) uses Anthropic's web search tool to find the manufacturer's PDFs. The server downloads each candidate itself and keeps it only if it really is a PDF (login and product pages are skipped, with the reason shown), then files it in a Google Drive staging folder: one document loose, two or more in a folder named for the equipment ("Brand Model - Owner's manual.pdf"). When a card that started with one document gets another (from Look for more manuals or Add a PDF), the first one moves into the folder too. Drive keeps its link. Cards filed by earlier test versions with loose documents are tidied the same way when the plugin starts; a file you have already moved out of the staging folder is left where it is. Results appear under **Review manuals**, where each document has **Manual looks right** or **Wrong file** (moves the server's copy to the Drive trash). You can also add a PDF yourself, for manuals behind a login. Once every document on a card is marked right or wrong, drafting starts (see below).
+With **Find manuals** on, saving the equipment starts a background search on the server: Claude (the careful model) uses Anthropic's web search tool to find the manufacturer's PDFs. The server downloads each candidate itself and keeps it only if it really is a PDF (login and product pages are skipped, with the reason shown), then files it in a Google Drive staging folder: one document loose, two or more in a folder named for the equipment ("Brand Model - Owner's manual.pdf"). When a card that started with one document gets another (from Look for more manuals or Add a PDF), the first one moves into the folder too. Drive keeps its link. Cards filed by earlier test versions with loose documents are tidied the same way when the plugin starts; a file you have already moved out of the staging folder is left where it is. Results appear under **Review manuals**, where each document has **Manual looks right** or **Wrong file** (moves the server's copy to the Drive trash). You can also add a PDF yourself, for manuals behind a login. Once every document on a card is marked right or wrong, drafting starts (see below).
 
 **Look for more manuals** searches again for the same equipment. Type what to look for, such as a manual the others refer to. The search is told which documents the card already has, so it skips them. When drafting finds that the manuals refer to a document that isn't on the card, the card names it and fills it in as the suggestion. New finds join the card; once they're checked, drafting runs again and doesn't offer tasks you already approved or rejected.
 
 ### Drafting maintenance tasks
 
-The server downloads each confirmed manual from Drive, uploads it to Anthropic's Files API once (the file ID is kept for redrafts), and asks Claude (the drafting model, default claude-opus-5-5) to list the recurring maintenance with citations turned on. Each draft shows its interval, the manual page and the sentence the interval came from, and any matching inventory parts. Drafts that look like an existing tracker task, or that have only an hours interval, are flagged; an hours-only draft needs a calendar interval (Edit) before it can be approved. The app sends the tracker's task list and the inventory with the request, because the server can't read them itself.
+The server downloads each confirmed manual from Drive, uploads it to Anthropic's Files API once (the file ID is kept for redrafts), and asks Claude (the careful model) to list the recurring maintenance with citations turned on. Each draft shows its interval, the manual page and the sentence the interval came from, and any matching inventory parts. Drafts that look like an existing tracker task, or that have only an hours interval, are flagged; an hours-only draft needs a calendar interval (Edit) before it can be approved. The app sends the tracker's task list and the inventory with the request, because the server can't read them itself.
 
 On the card: set **Last serviced** (it starts from the equipment's purchase or install date; blank means the first service is due one interval from today), then **Approve**, **Edit** (name, interval, description, then save and approve) or **Reject** each draft, or **Approve all remaining** for the unflagged ones. Approving creates a new task in the tracker with your session: linked to the equipment, without a slug (so the tracker picks a unique one and nothing existing is changed), with the parts as consumables and a description that starts "Source: manual." with the document and page. Rejected drafts aren't offered again by **Draft again**. Cards whose manuals were confirmed before drafting existed get a **Draft maintenance tasks** button.
 
 Cards are kept in `pending-equipment.json` in the plugin's data folder; a finished card is removed after 30 days.
 
+### Finding manuals: what you need
+
+Finding manuals is optional; Add item, Add equipment and everything else work without it. It needs three things the App Store can't install for you:
+
+1. **[rclone](https://rclone.org) on the Signal K server.** rclone is a separate program that copies files to Google Drive. Install it as below, then check under *Server → Plugin Config → Stowage Capture*: the **rclone command** setting says which version was found, and the plugin status line says "Finding manuals needs rclone" until it is. The app's Review manuals screen also says so, with a **Check again** button.
+2. **rclone on a computer with a browser** (your laptop), for the one-time Google sign-in.
+3. **A Google account and a Google sign-in client of your own** (see [Connecting Google Drive](#connecting-google-drive)).
+
+**Raspberry Pi OS, Debian or Ubuntu** (Signal K installed directly):
+
+```sh
+sudo -v ; curl https://rclone.org/install.sh | sudo bash
+rclone version
+```
+
+Use rclone's install script rather than `apt install rclone`: the Debian package is years behind (1.60 in Debian 12).
+
+**Docker** (the official `signalk/signalk-server` image): the image doesn't include rclone. Put rclone's single-file Linux program in the Signal K data volume, so it survives container updates. On the Docker host, with your container's name in place of `signalk`, and `linux-amd64` instead of `linux-arm64` on an Intel or AMD machine:
+
+```sh
+curl -fsSLO https://downloads.rclone.org/rclone-current-linux-arm64.zip
+unzip -j rclone-current-linux-arm64.zip '*/rclone' -d rclone-bin
+docker exec signalk mkdir -p /home/node/.signalk/bin
+docker cp rclone-bin/rclone signalk:/home/node/.signalk/bin/rclone
+docker exec -u root signalk chown node:node /home/node/.signalk/bin/rclone
+docker exec signalk /home/node/.signalk/bin/rclone version
+```
+
+Then set **rclone command** to `/home/node/.signalk/bin/rclone` in the plugin settings. (`linux-arm64` is right for a Raspberry Pi 4 or 5 with a 64-bit OS, and for Docker Desktop on an Apple silicon Mac.)
+
+**macOS:** `brew install rclone`. **Windows:** `winget install Rclone.Rclone`.
+
+If rclone is installed somewhere that isn't on the server's `PATH`, give its full path in **rclone command**.
+
 ### Connecting Google Drive
 
-Manuals are filed with [rclone](https://rclone.org) on the server, which must be installed there.
+Manuals are filed with rclone on the server (see [what you need](#finding-manuals-what-you-need)).
 
 **First, a Google sign-in client of your own.** rclone's shared Google client is rate-limited ("This app has reached its sign-in rate limit") and is being retired during 2026, so the plugin uses your own:
 
@@ -75,10 +118,12 @@ The sign-in code is adapted from [signalk-backup-server](https://github.com/dirk
 ## Requirements
 
 - **Signal K server** 2.31.0 or later for non-admin users (older servers work with an admin login).
-- **[signalk-stowage-mgmt](https://www.npmjs.com/package/signalk-stowage-mgmt)**, required: items are saved there. 1.4.1 or later lets Read/Write users in.
-- **[signalk-advanced-maintenance-tracker](https://www.npmjs.com/package/signalk-advanced-maintenance-tracker)**, recommended: needed for Add equipment, manuals and task links. Without it, Add item still works.
+- At least one of the two companion plugins, both recommended in the App Store:
+  - **[signalk-stowage-mgmt](https://www.npmjs.com/package/signalk-stowage-mgmt)** for Add item: items are saved there. 1.4.1 or later lets Read/Write users in. Without it, the app opens on Add equipment.
+  - **[signalk-advanced-maintenance-tracker](https://www.npmjs.com/package/signalk-advanced-maintenance-tracker)** for Add equipment, manuals and maintenance task links. Without it, Add item still works and task links are skipped.
+  - With neither, the app says which to install.
 - **An Anthropic API key**, optional: without one you type the details yourself.
-- **rclone** on the server and a Google account, optional: only for finding and filing manuals.
+- **rclone** on the server and a Google account, optional: only for finding and filing manuals. The App Store can't install rclone; see [Finding manuals: what you need](#finding-manuals-what-you-need).
 
 ## Costs
 
@@ -86,7 +131,7 @@ Identification, nameplate reading, manual searches (including Anthropic's per-se
 
 ## Install
 
-From the Signal K Admin UI: **Appstore → Available**, search for *Stowage Capture* and install. The Appstore also installs Stowage Management if it's missing. Restart Signal K when asked.
+From the Signal K Admin UI: **Appstore → Available**, search for *Stowage Capture* and install. Its page recommends Stowage Management and the Advanced Maintenance Tracker; install the ones you want. Restart Signal K when asked.
 
 ### From a tarball (for testing a build)
 
@@ -108,17 +153,22 @@ Then enable **Stowage Capture** under *Server → Plugin Config*. The app is at 
 | Setting | Purpose |
 | --- | --- |
 | Anthropic API key | Used server-side only to identify photos. Masked in the admin UI. |
-| Claude model for parts (Add item) | Default `claude-sonnet-5-5`. Also used for the first look at equipment photos. `claude-haiku-5-5` is cheaper and faster. |
-| Claude model for nameplate close-ups | Default `claude-opus-5-5`. Reads serial numbers and model codes. |
-| Claude model for drafting maintenance tasks | Default `claude-opus-5-5`. |
-| Claude model for finding manuals | Default `claude-sonnet-5-5`. |
+| Quick model | Default `claude-haiku-5-5`. Add item, and the first look at equipment photos. |
+| Careful model | Default `claude-opus-5-6`. Nameplate close-ups, finding manuals, drafting maintenance tasks. |
 | Most documents per piece of equipment | Default 4. |
 | Most web searches per manual search | Default 5. Each search is billed by Anthropic. |
 | Google OAuth client ID and secret | Your own Desktop app client (see Connecting Google Drive). Blank uses rclone's shared client, which Google often rate-limits. |
-| rclone command | Default `rclone`. |
+| rclone command | Default `rclone`. Only for finding manuals; the settings page shows the version found. Give a full path if rclone isn't on the server's `PATH`, e.g. `/home/node/.signalk/bin/rclone` in Docker. |
 | Google Drive staging folder | Default `advanced-maintenance-tracker-staging`, created by the server in the signed-in account's My Drive. |
 | About the boat | Optional, blank by default. A line describing the boat and its main equipment, so Claude knows which engine or system a part belongs to. |
 | Consumable tag name | Default `Consumable`. Created on first use. |
+
+### Which Claude model does what
+
+- The **quick model** reads everyday photos, where you check the answer on screen before saving.
+- The **careful model** does the work that runs once per piece of equipment, where a mistake is harder to spot: a wrong serial number, the wrong manual, a wrong service interval.
+
+Any current Claude model name works in either setting. Settings from before 0.4.0, which had four models, are updated the first time the plugin starts: a model you chose for Add item, nameplates or drafting is kept.
 
 ### Where the API key lives
 
@@ -141,6 +191,8 @@ For Add equipment and manuals, it also sends:
 - the confirmed manual PDFs, uploaded to Anthropic's Files API once each, to draft tasks
 - existing task names and stowage item names, so drafts can flag similar tasks and link parts
 
+Anthropic keeps requests to `claude-opus-5-6` for 30 days. An Anthropic organization with zero data retention gets an error from that model unless it is eligible; it can choose another careful model, such as `claude-opus-5-5`. See [Anthropic's data retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
+
 Anything the model references that doesn't exist (a tag, task, location or item) is dropped before the phone sees it. It is also told never to guess a part number.
 
 ## How it talks to the other plugins
@@ -149,13 +201,24 @@ The webapp calls stowage-mgmt (`/plugins/signalk-stowage-mgmt`) and the tracker 
 
 ### Who can use it
 
-Like signalk-stowage-mgmt 1.4.1, this plugin's routes take Signal K's access levels (Signal K server 2.31.0 or later): a Read/Write user can capture items and review manuals, and connecting or disconnecting Google Drive stays admin-only. The maintenance tracker's routes are admin-only, so for a non-admin user the app hides Add equipment and skips linking maintenance tasks. The identify request uses a vendor content type so Signal K's small upstream JSON body limit doesn't reject multi-MB photo payloads.
+Like signalk-stowage-mgmt 1.4.1, this plugin's routes take Signal K's access levels (Signal K server 2.31.0 or later): a Read/Write user can capture items and review manuals, and connecting or disconnecting Google Drive stays admin-only. The maintenance tracker's routes are admin-only, so for a non-admin user the app skips linking maintenance tasks, and the Add equipment tab says that adding equipment needs an admin login, with a button to sign in as another user. The identify request uses a vendor content type so Signal K's small upstream JSON body limit doesn't reject multi-MB photo payloads.
 
 ## Not yet supported
 
 - Offline queueing
 - Barcode or QR scanning
 - Adding stock to a split item at a location where it has no placement. Create a separate item, or split it in Stowage Management first.
+
+## Development and tests
+
+The plugin has no dependencies. The tests use Node's built-in test runner and need no network:
+
+```sh
+npm test                    # unit tests: plugin lifecycle, routes, answer cleaning, Drive filing, drafting, photo store
+SIGNALK_URL=http://localhost:3000 npm run test:integration   # against a running server with the plugin enabled
+```
+
+Every push runs Signal K's [plugin CI](https://github.com/SignalK/signalk-server/blob/master/.github/workflows/plugin-ci.yml) on Linux x64 and arm64, including an install into a real Signal K server. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Contributing
 
