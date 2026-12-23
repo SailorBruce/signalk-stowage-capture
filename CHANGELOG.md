@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 (2026-12-22)
+
+- Housekeeping release; the app is unchanged from 0.4.0.
+
 ## 0.4.0 (2026-12-22)
 
 Getting ready for the Signal K App Store.

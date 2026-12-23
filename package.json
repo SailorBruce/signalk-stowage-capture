@@ -1,6 +1,6 @@
 {
   "name": "signalk-stowage-capture",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Snap a photo of a spare part or a piece of equipment: Claude identifies it, adds parts to Stowage Management (linked to maintenance tasks), and adds equipment to the Advanced Maintenance Tracker. Optionally finds its manuals, files them in Google Drive (needs rclone) and drafts a maintenance schedule.",
   "author": "SailorBruce",
   "license": "MIT",
