@@ -1902,8 +1902,9 @@
     newitem: function () {
       var keep = { status: S.status, locations: S.locations, sites: S.sites, categories: S.categories, items: S.items, tasks: S.tasks, locId: S.locId, equipment: S.equipment, kind: S.kind,
         stowageMissing: S.stowageMissing, trackerDenied: S.trackerDenied, trackerMissing: S.trackerMissing, who: S.who }
-      var idx = S._locById
-      S = freshState(keep); S._locById = idx; S.step = 'capture'; render()
+      // freshState drops the location indexes; the location screen can't draw
+      // its tree without them.
+      S = freshState(keep); indexLocations(); S.step = 'capture'; render()
     }
   }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 (2026-12-23)
+
+- Fixes adding a second item: after **Capture next item**, the **Next: location** button did nothing until the app was closed and reopened. A new test captures two items in a row.
+
 ## 0.4.1 (2026-12-22)
 
 - Housekeeping release; the app is unchanged from 0.4.0.
