@@ -11,6 +11,9 @@ Point your phone at a spare part or a piece of equipment aboard, and Claude does
 
 Each feature needs its companion plugin; install either or both. It runs on your Signal K server and works in any phone browser. You need your own [Anthropic API key](https://console.anthropic.com/) for the photo reading (or you can type everything yourself).
 
+## Warning
+This is nothing more than the output of a bunch of prompts. It was not rigorously designed and may not work well in your environment. 
+
 ## Screenshots
 
 **1. Photograph the equipment.** The whole unit, then its nameplate.
