@@ -10,13 +10,17 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--ink);
   font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-.bar { position: sticky; top: 0; z-index: 5; background: #0f2a3d; color: #fff;
+/* Header, scrolling page and buttons share the screen's height, top to bottom. */
+body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+.bar { flex: none; background: #0f2a3d; color: #fff;
   padding: calc(10px + env(safe-area-inset-top)) 16px 10px; display: flex; align-items: center; justify-content: space-between; }
 .bar .title { font-weight: 650; }
 .steps { display: flex; gap: 6px; }
 .steps span { width: 8px; height: 8px; border-radius: 50%; background: #ffffff44; }
 .steps span.on { background: #fff; }
-main { max-width: 640px; margin: 0 auto; padding: 14px 14px 120px; }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.page { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.page > .inner { max-width: 640px; margin: 0 auto; padding: 14px 14px 24px; }
 h2 { font-size: 20px; margin: 6px 0 12px; }
 h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 18px 0 8px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; }
@@ -32,8 +36,8 @@ input, textarea, select { font: inherit; color: var(--ink); background: var(--ca
 textarea { min-height: 84px; resize: vertical; }
 label.f { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
 .row { display: flex; gap: 10px; align-items: center; } .row > * { flex: 1; } .row > .fit { flex: 0 0 auto; }
-.footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line);
-  padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); z-index: 4; }
+.footer { flex: none; background: var(--card); border-top: 1px solid var(--line);
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); }
 .footer .inner { max-width: 640px; margin: 0 auto; display: flex; gap: 10px; }
 .footer .inner > button { flex: 1; padding: 14px; }
 .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
@@ -143,6 +147,8 @@ details.notes ul { margin: 6px 0 0; padding-left: 18px; }
 .cmdrow .cmd { display: inline-block; max-width: 100%; box-sizing: border-box; background: var(--chip, #eef2f5); padding: 8px;
   border-radius: 6px; white-space: pre-wrap; word-break: break-all; font-size: 13px; user-select: all; -webkit-user-select: all; flex: 1; }
 .cmdrow button { flex: none; }
+details.inv summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+details.inv summary span { display: block; font-weight: 400; margin-top: 2px; }
 details.setup ol { padding-left: 18px; }
 
 /* Drafted tasks */

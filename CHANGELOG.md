@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0-beta.3 (2026-12-28)
+
+- The buttons at the bottom no longer float up over the page on an iPhone. They were pinned with `position: fixed`, which iOS 26 can misplace after scrolling or closing the keyboard. Now only the page between the header and the buttons scrolls, so they can't cover it.
+
+## 0.5.0-beta.2 (2026-12-28)
+
+- The existing-item section on the confirm screen is folded to one line, and opens by itself only when the app suspects a duplicate. Tap it to pick an item yourself.
+
 ## 0.5.0-beta.1 (2026-12-28)
 
 - Add 0 to an existing item: its quantity and location stay as they are, and only its details change. For going through a container whose items are already counted but poorly described.

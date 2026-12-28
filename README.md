@@ -52,7 +52,7 @@ Both Add item and Add equipment show photo guidance: first the whole item or uni
    - **Consumable.** Adds the *Consumable* tag, a restock target (`target_quantity`, which drives stowage-mgmt's low-stock alerts) and an expiry date.
    - Acquired date and price paid. Both are optional.
    - **Maintenance tasks that use it.** Each task gets a quantity per service, which feeds the tracker's stock badges and the stock reduction when a task is completed.
-   - **Existing items.** If Claude finds the same part in the inventory, or you pick an item yourself (the list starts with what is recorded at the chosen location), you can add to that item instead of creating a new one. **Add 0** when it is already counted: its quantity and location stay, and you fill in what the record lacks, such as a better name, notes, part or serial number, dates and photo.
+   - **Existing items.** If Claude finds the same part in the inventory, or you open **Already in the inventory?** and pick an item yourself (the list starts with what is recorded at the chosen location), you can add to that item instead of creating a new one. **Add 0** when it is already counted: its quantity and location stay, and you fill in what the record lacks, such as a better name, notes, part or serial number, dates and photo.
 4. **Save.** This creates the item and sets a square thumbnail. You can also store the full-size photo(s) as attachments. Then it links the maintenance tasks you ticked.
 
 Without an API key everything still works; you type the details yourself.

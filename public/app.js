@@ -559,6 +559,8 @@
       links: links,
       attach: true,
       itemQuery: '',
+      invOpen: !!dup, // the existing-item section is unfolded
+      suspectId: dup ? dup.id : null, // the app's own guess, not your pick
       ex: null // the existing item's own details, editable (see useExisting)
     }
     if (dup) useExisting(dup)
@@ -632,12 +634,28 @@
   function render () {
     renderSteps()
     var v = VIEWS[S.step] || VIEWS.loading
-    $app.innerHTML = v()
-    window.scrollTo(0, S._keepScroll ? window.scrollY : 0)
-    S._keepScroll = false
+    // Only #page scrolls; the header and the buttons (always last in a view) are
+    // outside it. They can't cover the page, and iOS can't misplace them as it
+    // does position: fixed bars after scrolling or closing the keyboard.
+    var h = v(); var at = h.lastIndexOf('<div class="footer">')
+    if (at < 0) at = h.length
+    $app.innerHTML = '<div class="page" id="page"><div class="inner">' + h.slice(0, at) + '</div></div>' + h.slice(at)
   }
   // Re-render without jumping to top (for in-page toggles).
-  function rerender () { var y = window.scrollY; S._keepScroll = true; render(); window.scrollTo(0, y) }
+  function rerender () {
+    var p = document.getElementById('page'); var y = p ? p.scrollTop : 0
+    render()
+    p = document.getElementById('page'); if (p) p.scrollTop = y
+  }
+
+  // The window itself never scrolls, but iOS slides it up to show a field above
+  // the keyboard and doesn't always slide it back.
+  $app.addEventListener('focusout', function () {
+    setTimeout(function () {
+      var a = document.activeElement
+      if (!a || !/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) window.scrollTo(0, 0)
+    }, 100)
+  })
 
   function footer (left, right) {
     return '<div class="footer"><div class="inner">' + (left || '') + (right || '') + '</div></div>'
@@ -904,16 +922,21 @@
       // Existing item: Claude's match, or one you pick
       var dup = f.dupId && itemById(f.dupId)
       var ex = f.mode === 'merge' && dup ? f.ex : null
-      h += '<div class="card"><b>' + (dup ? (r.duplicate_item_id === dup.id ? 'Looks like you already have this' : 'Existing item') : 'Already in the inventory?') + '</b>'
+      // Folded to one line to save room on a phone, and opened by itself only
+      // when the app suspects a duplicate. Folded, it still says what will
+      // happen, and the warning about the location stays in view.
+      h += '<div class="card"><details class="inv"' + (f.invOpen ? ' open' : '') + '><summary data-act="invtoggle">' +
+        (!dup ? 'Already in the inventory?' : f.suspectId === dup.id ? 'Looks like you already have this' : 'Existing item') +
+        (dup && !f.invOpen ? '<span class="small muted">' + (ex ? 'Adding to ' + esc(dup.name) : 'Creating a separate item') + '</span>' : '') + '</summary>'
       if (dup) {
         h += '<div class="small muted">' + esc(dup.name) + ' — ' + dup.actual_quantity + ' at ' + esc(itemLocText(dup) || 'no location') + '</div>' +
           radio('mode', 'merge', f.mode === 'merge', 'Add to the existing item', 'Add 0 or more to its quantity, and fill in its details') +
-          radio('mode', 'new', f.mode === 'new', 'Create a separate item', '') +
-          '<div id="mergewarn">' + mergeWarning(dup) + '</div>'
+          radio('mode', 'new', f.mode === 'new', 'Create a separate item', '')
       }
       h += '<label class="f" for="iq">' + (dup ? 'Not the right one? Pick another' : 'Pick it to add to it or fill in its details') + '</label>' +
         '<input id="iq" data-bind="form.itemQuery" placeholder="Search all items" value="' + esc(f.itemQuery) + '" autocomplete="off">' +
-        '<div id="itemdrop">' + itemDropHtml() + '</div></div>'
+        '<div id="itemdrop">' + itemDropHtml() + '</div></details>' +
+        (dup ? '<div id="mergewarn">' + mergeWarning(dup) + '</div>' : '') + '</div>'
 
       h += '<div class="card">'
       if (!ex) h += '<label class="f">Name</label><input data-bind="form.name" value="' + esc(f.name) + '">' + itemHint(r, 'name')
@@ -1829,6 +1852,7 @@
       document.getElementById('qty').value = f.qty; showMergeWarning()
     },
     qtyzero: function () { S.form.qty = 0; document.getElementById('qty').value = 0; showMergeWarning() },
+    invtoggle: function () { S.form.invOpen = !S.form.invOpen; rerender() },
     pickitem: function (el) { var it = itemById(el.getAttribute('data-id')); if (it) { useExisting(it); rerender() } },
     exname: function () { S.form.ex.name = S.ai.result.name; rerender() },
     exdesc: function () { var x = S.form.ex; x.notes = (x.notes.trim() ? x.notes.replace(/\s+$/, '') + '\n' : '') + S.ai.result.description; rerender() },
