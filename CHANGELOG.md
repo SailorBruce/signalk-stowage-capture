@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0-beta.1 (2026-12-28)
+
+- Add 0 to an existing item: its quantity and location stay as they are, and only its details change. For going through a container whose items are already counted but poorly described.
+- When adding to an existing item, its name, notes, restock target, expiry, acquired date and price can be edited on the confirm screen. Manufacturer, part number and serial number read from the photo are added to the notes if the record lacks them; Claude's name and description are offered as buttons. Its thumbnail can be replaced.
+- Pick the existing item yourself when Claude doesn't spot the match: the confirm screen lists what is recorded at the chosen location, and searches all items.
+- Add item reads serial numbers, and puts them in the notes.
+- Adding to an existing item changes its quantity last, so trying again after a failed step can't add it twice. If someone edited its name or notes in the meantime, the app shows the current details instead of overwriting them.
+
 ## 0.4.2 (2026-12-23)
 
 - Fixes adding a second item: after **Capture next item**, the **Next: location** button did nothing until the app was closed and reopened. A new test captures two items in a row.

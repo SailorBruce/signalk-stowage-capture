@@ -31,7 +31,7 @@ const OLD_CAREFUL_DEFAULT = 'claude-opus-5-5'
 const MAX_TOKENS_PHOTO = 8000
 const MAX_TOKENS_EQUIPMENT = 16000
 // Fields Claude may attach a check to when identifying an item.
-const ITEM_CHECK_FIELDS = ['name', 'quantity', 'part_number', 'expires_at', 'location', 'tags', 'maintenance_tasks', 'other']
+const ITEM_CHECK_FIELDS = ['name', 'quantity', 'part_number', 'serial_number', 'expires_at', 'location', 'tags', 'maintenance_tasks', 'other']
 const VERSION = require('../package.json').version
 // Blank by default: each owner describes their own boat in the settings.
 const DEFAULT_VESSEL = ''
@@ -550,6 +550,7 @@ module.exports = function (app) {
         name: { type: 'string', description: 'Short inventory name, e.g. "Yanmar fuel filter 119802-55810" or "Racor 2010PM-OR 30 micron element". Include brand/model/part no. or size when visible.' },
         manufacturer: { type: ['string', 'null'] },
         part_number: { type: ['string', 'null'], description: 'Exactly as printed on the label. null if not legible — never guess.' },
+        serial_number: { type: ['string', 'null'], description: 'Serial number of this unit, exactly as printed. null if there is none or it is not legible — never guess, and never give a part, lot or batch number here.' },
         description: { type: ['string', 'null'], description: 'One or two sentences: what it is, what it fits/is used for, key specs (size, micron, viscosity, voltage…).' },
         quantity: { type: 'integer', minimum: 1, description: 'How many units are in the photo (or the hint says).' },
         is_consumable: { type: 'boolean', description: 'True for things used up and replaced in normal maintenance or use: filters, impellers, anodes, oil, coolant, belts, fuses, zincs, gaskets/O-rings, batteries, sealants, cleaning supplies, food, etc.' },
@@ -621,7 +622,7 @@ module.exports = function (app) {
       tasks.length ? tasks.map(t => `${t.slug} | ${t.name} | ${t.equipment || ''} | ${(t.consumables || []).join(', ')}`).join('\n') : '(none)',
       '',
       'Answer ONLY by calling the record_item tool once — no other text.',
-      'Rules: prefer existing categories over new ones; never invent part numbers; only link maintenance tasks that would actually use this exact item; suggest a location only when similar items already live there or the hint says so.',
+      'Rules: prefer existing categories over new ones; never invent part or serial numbers; only link maintenance tasks that would actually use this exact item; suggest a location only when similar items already live there or the hint says so.',
       'Put anything the owner should know in checks, each tied to the field it concerns; keep them short, and use "verify" only when the owner needs to look at the item.'
     ].join('\n')
 
@@ -667,6 +668,7 @@ module.exports = function (app) {
       name: String(r.name || '').trim(),
       manufacturer: r.manufacturer || null,
       part_number: r.part_number || null,
+      serial_number: typeof r.serial_number === 'string' && r.serial_number.trim() ? r.serial_number.trim() : null,
       description: r.description || null,
       quantity: Number.isInteger(r.quantity) && r.quantity > 0 ? r.quantity : 1,
       is_consumable: !!r.is_consumable,

@@ -48,6 +48,7 @@ test('POST /identify cleans Claude\'s answer against the real lists', async (t) 
     body: anthropicReply({
       name: ' Fuel filter ',
       quantity: 0, // invalid: becomes 1
+      serial_number: ' SN-1 ',
       is_consumable: true,
       expires_at: 'next year', // not a date: dropped
       existing_categories: ['filters', 'Made up'], // case-insensitive match; unknown dropped
@@ -64,6 +65,7 @@ test('POST /identify cleans Claude\'s answer against the real lists', async (t) 
   const r = res.body
   assert.equal(r.name, 'Fuel filter')
   assert.equal(r.quantity, 1)
+  assert.equal(r.serial_number, 'SN-1')
   assert.equal(r.expires_at, null)
   assert.deepEqual(r.existing_categories, ['Filters'])
   assert.deepEqual(r.new_categories, ['Fuel', 'Spares'])

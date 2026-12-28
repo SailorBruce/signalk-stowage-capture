@@ -47,12 +47,12 @@ Both Add item and Add equipment show photo guidance: first the whole item or uni
 1. **Photo.** Take 1–4 shots (the part plus a label close-up works best) and add an optional hint, e.g. "box of 3, expires 2028". Claude identifies the item in the background.
 2. **Location (required).** Browse your stowage spaces and containers in a tree that starts collapsed (tap ▸ to open a branch, ▾ to close it; tap the name to pick it), search them, or tap a quick pick. A collapsed branch holding the picked location is highlighted. With Stowage Management's multiple sites turned on, the tree is grouped by site, and a new top-level space asks which site it belongs to. Quick picks are your recent locations plus ✨ Claude's suggestion, based on where similar items already live. You can create a new container or space from this screen.
 3. **Confirm.** Every field is editable:
-   - Name, quantity, and notes (manufacturer, part number, description).
+   - Name, quantity, and notes (manufacturer, part number, serial number, description).
    - **Tags (stowage categories).** Matching existing tags come pre-selected. Up to two suggested new tags are shown dashed, and they are only created if you tick them.
    - **Consumable.** Adds the *Consumable* tag, a restock target (`target_quantity`, which drives stowage-mgmt's low-stock alerts) and an expiry date.
    - Acquired date and price paid. Both are optional.
    - **Maintenance tasks that use it.** Each task gets a quantity per service, which feeds the tracker's stock badges and the stock reduction when a task is completed.
-   - **Duplicate check.** If you already have the same part, you can add the quantity to the existing item instead of creating a new one.
+   - **Existing items.** If Claude finds the same part in the inventory, or you pick an item yourself (the list starts with what is recorded at the chosen location), you can add to that item instead of creating a new one. **Add 0** when it is already counted: its quantity and location stay, and you fill in what the record lacks, such as a better name, notes, part or serial number, dates and photo.
 4. **Save.** This creates the item and sets a square thumbnail. You can also store the full-size photo(s) as attachments. Then it links the maintenance tasks you ticked.
 
 Without an API key everything still works; you type the details yourself.

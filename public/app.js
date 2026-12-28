@@ -525,6 +525,7 @@
     var notes = []
     if (r.manufacturer) notes.push('Manufacturer: ' + r.manufacturer)
     if (r.part_number) notes.push('Part number: ' + r.part_number)
+    if (r.serial_number) notes.push('Serial number: ' + r.serial_number)
     if (r.description) notes.push(r.description)
 
     var taskById = {}
@@ -556,8 +557,66 @@
       tags: tags,
       tagQuery: '',
       links: links,
-      attach: true
+      attach: true,
+      itemQuery: '',
+      ex: null // the existing item's own details, editable (see useExisting)
     }
+    if (dup) useExisting(dup)
+  }
+
+  function itemById (id) { return S.items.filter(function (i) { return i.id === id })[0] || null }
+
+  // Lines from the photo that an existing record doesn't have yet. Maker, part
+  // number and serial number are only added when missing. Claude's description
+  // goes in by itself only when the notes are blank: next to notes you wrote it
+  // would mostly repeat them, so there it is offered as a button.
+  function newFacts (it, r) {
+    var norm = function (s) { return String(s || '').replace(/[^a-z0-9]/gi, '').toLowerCase() }
+    var words = (it.name || '') + '\n' + (it.notes || '')
+    return [['Manufacturer', r.manufacturer], ['Part number', r.part_number], ['Serial number', r.serial_number]].filter(function (x) {
+      if (!x[1]) return false
+      var v = norm(x[1])
+      // A very short value could match by accident inside another number.
+      return v.length < 4 ? words.toLowerCase().indexOf((x[0] + ': ' + x[1]).toLowerCase()) < 0 : norm(words).indexOf(v) < 0
+    }).map(function (x) { return x[0] + ': ' + x[1] })
+  }
+
+  // Point the form at an existing item: its details become editable, with what
+  // the photo adds filled in. "was" is the record as read, so that only real
+  // changes are sent.
+  function useExisting (it) {
+    var f = S.form; var r = (S.ai && S.ai.result) || {}
+    var consName = ((S.status && S.status.consumableCategory) || 'Consumable').toLowerCase()
+    var str = function (v) { return v == null ? '' : String(v) }
+    var was = { name: str(it.name), notes: str(it.notes), target: str(it.target_quantity), expires: str(it.expires_at), acquired: str(it.acquired_date), price: str(it.price_paid) }
+    var add = newFacts(it, r)
+    if (!was.notes.trim() && r.description) add.push(r.description)
+    f.mode = 'merge'; f.dupId = it.id; f.itemQuery = ''
+    if ((it.categories || []).some(function (c) { return c.name.toLowerCase() === consName })) f.consumable = true
+    f.ex = Object.assign({}, was, {
+      was: was,
+      notes: (was.notes.trim() ? [was.notes.replace(/\s+$/, '')] : []).concat(add).join('\n'),
+      expires: was.expires || r.expires_at || '',
+      thumb: !it.thumbnail // replace the thumbnail? Yes by itself only when there is none
+    })
+  }
+
+  // The changed details, as Stowage Management's PATCH /items/:id takes them.
+  function exChanges () {
+    var f = S.form; var x = f.ex; var w = x.was; var out = {}
+    if (x.name.trim() !== w.name.trim()) out.name = x.name.trim()
+    if (x.notes.trim() !== w.notes.trim()) out.notes = x.notes.trim() || null
+    if (f.consumable && String(x.target) !== w.target) out.target_quantity = intOrNull(x.target)
+    if (f.consumable && x.expires !== w.expires) out.expires_at = x.expires || null
+    if (x.acquired !== w.acquired) out.acquired_date = x.acquired || null
+    if (String(x.price) !== w.price) out.price_paid = numOrNull(x.price)
+    return out
+  }
+
+  // Quantity typed on the form. Adding to an existing item may add 0.
+  function formQty () {
+    var n = Number(S.form.qty)
+    return String(S.form.qty).trim() !== '' && Number.isInteger(n) && n >= (S.form.mode === 'merge' ? 0 : 1) ? n : null
   }
 
   // ---------- rendering ----------
@@ -831,9 +890,8 @@
       // Claude's checks: "verify" hints sit under the field they concern; the
       // rest are folded away. Verify checks for a field not on screen go in a
       // short list here.
-      var onScreen = { location: 1, quantity: 1, tags: 1, maintenance_tasks: 1 }
-      if (f.mode === 'new') { onScreen.name = 1; onScreen.part_number = 1 }
-      if (f.consumable && f.mode === 'new') onScreen.expires_at = 1
+      var onScreen = { location: 1, quantity: 1, name: 1, part_number: 1, serial_number: 1, tags: 1, maintenance_tasks: 1 }
+      if (f.consumable) onScreen.expires_at = 1
       var checks = r.checks || []
       var loose = checks.filter(function (c) { return c.action === 'verify' && !onScreen[c.field] })
       var infos = checks.filter(function (c) { return c.action !== 'verify' })
@@ -843,40 +901,52 @@
           infos.map(function (c) { return '<li>' + esc(c.note) + '</li>' }).join('') + '</ul></details>'
       }
 
-      // Duplicate handling
-      var dup = f.dupId && S.items.filter(function (i) { return i.id === f.dupId })[0]
+      // Existing item: Claude's match, or one you pick
+      var dup = f.dupId && itemById(f.dupId)
+      var ex = f.mode === 'merge' && dup ? f.ex : null
+      h += '<div class="card"><b>' + (dup ? (r.duplicate_item_id === dup.id ? 'Looks like you already have this' : 'Existing item') : 'Already in the inventory?') + '</b>'
       if (dup) {
-        h += '<div class="card"><b>Looks like you already have this</b><div class="small muted">' + esc(dup.name) + ' — ' + dup.actual_quantity + ' at ' + esc(itemLocText(dup) || 'no location') + '</div>' +
-          radio('mode', 'merge', f.mode === 'merge', 'Add to the existing item', 'Increase its quantity; tags, task links and photo are added to it') +
-          radio('mode', 'new', f.mode === 'new', 'Create a separate item', '') + mergeWarning(dup) + '</div>'
+        h += '<div class="small muted">' + esc(dup.name) + ' — ' + dup.actual_quantity + ' at ' + esc(itemLocText(dup) || 'no location') + '</div>' +
+          radio('mode', 'merge', f.mode === 'merge', 'Add to the existing item', 'Add 0 or more to its quantity, and fill in its details') +
+          radio('mode', 'new', f.mode === 'new', 'Create a separate item', '') +
+          '<div id="mergewarn">' + mergeWarning(dup) + '</div>'
       }
+      h += '<label class="f" for="iq">' + (dup ? 'Not the right one? Pick another' : 'Pick it to add to it or fill in its details') + '</label>' +
+        '<input id="iq" data-bind="form.itemQuery" placeholder="Search all items" value="' + esc(f.itemQuery) + '" autocomplete="off">' +
+        '<div id="itemdrop">' + itemDropHtml() + '</div></div>'
 
       h += '<div class="card">'
-      if (f.mode === 'new') {
-        h += '<label class="f">Name</label><input data-bind="form.name" value="' + esc(f.name) + '">' + itemHint(r, 'name')
-      }
-      h += '<label class="f">' + (f.mode === 'merge' ? 'Quantity to add' : 'Quantity') + '</label>' +
-        '<div class="stepper"><button data-act="qty" data-d="-1">−</button><input id="qty" type="number" inputmode="numeric" min="1" data-bind="form.qty" value="' + esc(f.qty) + '"><button data-act="qty" data-d="1">+</button></div>' + itemHint(r, 'quantity')
-      if (f.mode === 'new') {
-        h += '<label class="f">Notes</label><textarea data-bind="form.notes">' + esc(f.notes) + '</textarea>' + itemHint(r, 'part_number')
-      }
-      h += '</div>'
+      if (!ex) h += '<label class="f">Name</label><input data-bind="form.name" value="' + esc(f.name) + '">' + itemHint(r, 'name')
+      h += '<label class="f" for="qty">' + (ex ? 'Quantity to add' : 'Quantity') + '</label>' +
+        '<div class="stepper"><button data-act="qty" data-d="-1">−</button><input id="qty" type="number" inputmode="numeric" min="' + (ex ? 0 : 1) + '" data-bind="form.qty" value="' + esc(f.qty) + '"><button data-act="qty" data-d="1">+</button>' +
+        (ex ? '<button class="zero" data-act="qtyzero">Add 0</button>' : '') + '</div>' +
+        (ex ? '<p class="small muted">Add 0 if it’s already counted: only its details change.</p>' : '') + itemHint(r, 'quantity')
+      if (ex) {
+        h += '<label class="f">Name</label><input id="exname" data-bind="form.ex.name" value="' + esc(ex.name) + '">' +
+          (r.name && r.name !== ex.name ? '<button class="link small" data-act="exname">Use “' + esc(r.name) + '”</button>' : '') + itemHint(r, 'name') +
+          '<label class="f">Notes</label><textarea id="exnotes" data-bind="form.ex.notes">' + esc(ex.notes) + '</textarea>' +
+          (r.description && ex.notes.indexOf(r.description) < 0 ? '<button class="link small" data-act="exdesc">Add Claude’s description</button>' : '') +
+          (ex.notes.trim() !== ex.was.notes.trim() && ex.was.notes.trim() ? '<p class="small muted">New details from the photo are at the end. Edit anything here.</p>' : '')
+      } else h += '<label class="f">Notes</label><textarea data-bind="form.notes">' + esc(f.notes) + '</textarea>'
+      h += itemHint(r, 'part_number') + itemHint(r, 'serial_number') + '</div>'
 
       // Consumable
       h += '<div class="card"><div class="switch"><div><b>Consumable</b><div class="small muted">Used up in maintenance or daily use — track stock and expiry</div></div>' +
         '<input type="checkbox" data-act="consumable" ' + (f.consumable ? 'checked' : '') + '></div>'
-      if (f.consumable && f.mode === 'new') {
-        h += '<div class="row"><div><label class="f">Restock target (keep aboard)</label><input type="number" inputmode="numeric" min="0" data-bind="form.target" value="' + esc(f.target) + '"></div>' +
-          '<div><label class="f">Expires</label><input type="date" data-bind="form.expires" value="' + esc(f.expires) + '">' + itemHint(r, 'expires_at') + '</div></div>'
+      var d = ex || f; var at = ex ? 'form.ex.' : 'form.' // both hold target, expires, acquired and price
+      if (f.consumable) {
+        h += '<div class="row"><div><label class="f">Restock target (keep aboard)</label><input type="number" inputmode="numeric" min="0" data-bind="' + at + 'target" value="' + esc(d.target) + '"' +
+          (ex && r.suggested_restock_target != null ? ' placeholder="suggested: ' + r.suggested_restock_target + '"' : '') + '></div>' +
+          '<div><label class="f">Expires</label><input type="date" data-bind="' + at + 'expires" value="' + esc(d.expires) + '">' + itemHint(r, 'expires_at') + '</div></div>'
       }
-      if (f.mode === 'new') {
-        h += '<div class="row"><div><label class="f">Acquired</label><input type="date" data-bind="form.acquired" value="' + esc(f.acquired) + '"></div>' +
-          '<div><label class="f">Price paid</label><input type="number" inputmode="decimal" step="0.01" min="0" data-bind="form.price" value="' + esc(f.price) + '" placeholder="optional"></div></div>'
-      }
+      h += '<div class="row"><div><label class="f">Acquired</label><input type="date" data-bind="' + at + 'acquired" value="' + esc(d.acquired) + '"></div>' +
+        '<div><label class="f">Price paid</label><input type="number" inputmode="decimal" step="0.01" min="0" data-bind="' + at + 'price" value="' + esc(d.price) + '" placeholder="optional"></div></div>'
       h += '</div>'
 
       // Tags
-      h += '<h3>Tags</h3><div class="card"><div class="chips">' + f.tags.map(function (t, i) {
+      h += '<h3>Tags' + (ex ? ' to add' : '') + '</h3><div class="card">' +
+        (ex && dup.categories && dup.categories.length ? '<p class="small muted">Already tagged: ' + esc(dup.categories.map(function (c) { return c.name }).join(', ')) + '</p>' : '') +
+        '<div class="chips">' + f.tags.map(function (t, i) {
         return '<span class="chip ' + (t.on ? '' : 'off') + (t.isNew ? ' new' : '') + '" data-act="tag" data-i="' + i + '">' +
           (t.on ? '<span class="tick">✓</span>' : '') + esc(t.name) + (t.isNew ? ' <span class="small">(new)</span>' : '') + '</span>'
       }).join('') + (f.tags.length ? '' : '<span class="muted small">No tags yet</span>') + '</div>' +
@@ -905,9 +975,12 @@
       }
       h += '</div>'
 
+      if (ex && dup.thumbnail && S.photos.length) {
+        h += '<div class="card"><label class="switch"><span>Replace its thumbnail with the new photo</span><input type="checkbox" data-act="exthumb" ' + (ex.thumb ? 'checked' : '') + '></label></div>'
+      }
       h += '<div class="card"><label class="switch"><span>Keep full-size photo as an attachment</span><input type="checkbox" data-act="attach" ' + (f.attach ? 'checked' : '') + '></label></div>'
 
-      h += footer('<button data-act="back" data-to="location">Back</button>', '<button class="primary" data-act="save">Save to inventory</button>')
+      h += footer('<button data-act="back" data-to="location">Back</button>', '<button class="primary" data-act="save">' + (ex ? 'Update item' : 'Save to inventory') + '</button>')
       return h
     },
 
@@ -921,7 +994,7 @@
 
     done: function () {
       var s = S.saved
-      return '<h2>Added ✓</h2><div class="card hero">' + (s.thumb ? '<img src="' + s.thumb + '" alt="">' : '') +
+      return '<h2>' + (s.updated ? 'Updated ✓' : 'Added ✓') + '</h2><div class="card hero">' + (s.thumb ? '<img src="' + s.thumb + '" alt="">' : '') +
         '<div><b>' + esc(s.name) + '</b><div class="small muted">' + esc(s.summary) + '</div></div></div>' +
         '<div class="card"><ul class="log">' + S.log.map(function (l) { return '<li class="' + (l.ok === false ? 'bad' : 'ok') + '">' + (l.ok === false ? '✗ ' : '✓ ') + esc(l.text) + '</li>' }).join('') + '</ul></div>' +
         '<p class="center"><a href="/signalk-stowage-mgmt/" class="small">Open Stowage Management</a></p>' +
@@ -1448,7 +1521,8 @@
         name: name,
         manufacturer: v.brand || null,
         part_number: r.part_number || null,
-        description: [v.description, v.serial_number ? 'Serial number: ' + v.serial_number + '.' : ''].filter(Boolean).join(' ') || null,
+        serial_number: v.serial_number || null,
+        description: v.description || null,
         quantity: 1,
         is_consumable: false,
         existing_categories: [],
@@ -1470,15 +1544,42 @@
 
   function mergeWarning (dup) {
     if (S.form.mode !== 'merge') return ''
+    if (formQty() === 0) {
+      var here = dup.placements && dup.placements.length
+        ? dup.placements.some(function (p) { return p.location_id === S.locId }) : dup.location_id === S.locId
+      return here ? '<p class="small muted">Its quantity stays at ' + dup.actual_quantity + '.</p>'
+        : '<div class="banner warn small">Its record says ' + esc(itemLocText(dup) || 'no location') + ', not ' + esc(locPath(S.locId)) + '. Its quantity and location stay as they are; if it has moved, move it in Stowage Management.</div>'
+    }
     if (dup.placements && dup.placements.length) {
       var p = dup.placements.filter(function (p) { return p.location_id === S.locId })[0]
       return p ? '<p class="small muted">Will be added to its stock at ' + esc(locPath(S.locId)) + '.</p>'
-        : '<div class="banner warn small">That item is split across locations and none of them is ' + esc(locPath(S.locId)) + '. Create a separate item, or add the location in Stowage Management first.</div>'
+        : '<div class="banner warn small">That item is split across locations and none of them is ' + esc(locPath(S.locId)) + '. Add 0 to change only its details, create a separate item, or add the location in Stowage Management first.</div>'
     }
     if (dup.location_id && dup.location_id !== S.locId) {
       return '<div class="banner warn small">The existing item is stowed at ' + esc(locPath(dup.location_id)) + ', so the quantity will be added there — not at ' + esc(locPath(S.locId)) + '.</div>'
     }
     return ''
+  }
+
+  // Items to pick from: what is recorded at the chosen location until you type
+  // (you are usually standing in front of it), then matches from everywhere.
+  function itemDropHtml () {
+    var f = S.form; var q = f.itemQuery.trim().toLowerCase()
+    var hits = S.items.filter(function (i) {
+      if (i.id === f.dupId) return false
+      if (q) return ((i.name || '') + ' ' + (i.notes || '')).toLowerCase().indexOf(q) >= 0
+      return i.location_id === S.locId || (i.placements || []).some(function (p) { return p.location_id === S.locId })
+    })
+    if (!q && f.dupId) return '' // one is picked: list others only on a search
+    if (!hits.length) return '<p class="small muted">' + (q ? 'No matching items' : 'Nothing is recorded at this location yet.') + '</p>'
+    return (q ? '' : '<p class="small muted">Recorded at this location:</p>') + '<div class="dropdown">' + hits.slice(0, 30).map(function (i) {
+      return '<div data-act="pickitem" data-id="' + esc(i.id) + '">' + esc(i.name) + '<div class="small muted">' + i.actual_quantity + ' at ' + esc(itemLocText(i) || 'no location') + '</div></div>'
+    }).join('') + '</div>' + (hits.length > 30 ? '<p class="small muted">' + (hits.length - 30) + ' more: type to narrow it down.</p>' : '')
+  }
+
+  function showMergeWarning () {
+    var el = document.getElementById('mergewarn'); var dup = S.form.dupId && itemById(S.form.dupId)
+    if (el && dup) el.innerHTML = mergeWarning(dup)
   }
 
   // All locations: a tree that starts collapsed (▸ expands, ▾ collapses,
@@ -1578,6 +1679,8 @@
     if (!b) return
     setPath(b, e.target.value)
     if (b === 'locQuery') document.getElementById('loclist').innerHTML = locListHtml()
+    if (b === 'form.itemQuery') document.getElementById('itemdrop').innerHTML = itemDropHtml()
+    if (b === 'form.qty') showMergeWarning()
     if (b === 'form.tagQuery') document.getElementById('tagdrop').innerHTML = tagDropHtml()
     if (b === 'eqForm.tagQuery') document.getElementById('eqtagdrop').innerHTML = eqTagDropHtml()
   })
@@ -1615,7 +1718,11 @@
     } else if (act === 'attach') {
       S.form.attach = t.checked
     } else if (act === 'mode') {
-      S.form.mode = t.value; rerender()
+      S.form.mode = t.value
+      if (t.value === 'new' && formQty() === null) S.form.qty = 1 // a new item needs at least 1
+      rerender()
+    } else if (act === 'exthumb') {
+      S.form.ex.thumb = t.checked
     } else if (act === 'eqmode') {
       if (t.value === 'spare') { toSpare(); return }
       S.eqForm.mode = t.value
@@ -1717,9 +1824,14 @@
     skipai: function () { S.ai = { state: 'off' }; initForm(); render() },
     back: function (el) { S.step = el.getAttribute('data-to'); render() },
     qty: function (el) {
-      var f = S.form; f.qty = Math.max(1, (intOrNull(f.qty) || 1) + (+el.getAttribute('data-d')))
-      document.getElementById('qty').value = f.qty
+      var f = S.form; var min = f.mode === 'merge' ? 0 : 1; var n = intOrNull(f.qty)
+      f.qty = Math.max(min, (n === null ? min : n) + (+el.getAttribute('data-d')))
+      document.getElementById('qty').value = f.qty; showMergeWarning()
     },
+    qtyzero: function () { S.form.qty = 0; document.getElementById('qty').value = 0; showMergeWarning() },
+    pickitem: function (el) { var it = itemById(el.getAttribute('data-id')); if (it) { useExisting(it); rerender() } },
+    exname: function () { S.form.ex.name = S.ai.result.name; rerender() },
+    exdesc: function () { var x = S.form.ex; x.notes = (x.notes.trim() ? x.notes.replace(/\s+$/, '') + '\n' : '') + S.ai.result.description; rerender() },
     tag: function (el) { var t = S.form.tags[+el.getAttribute('data-i')]; t.on = !t.on; rerender() },
     addtag: function (el) {
       var name = el.getAttribute('data-name'); var f = S.form
@@ -1913,16 +2025,17 @@
 
   function save () {
     var f = S.form
-    var qty = intOrNull(f.qty)
-    if (!qty || qty < 1) return toast('Quantity must be at least 1')
+    var qty = formQty()
+    if (qty === null) return toast(f.mode === 'merge' ? 'Quantity to add must be 0 or more' : 'Quantity must be at least 1')
     if (f.mode === 'new' && !f.name.trim()) return toast('Give the item a name')
     var dup = f.mode === 'merge' && S.items.filter(function (i) { return i.id === f.dupId })[0]
     if (f.mode === 'merge' && !dup) {
-      f.mode = 'new'; f.dupId = null; rerender()
+      f.mode = 'new'; f.dupId = null; if (!formQty()) f.qty = 1; rerender()
       return toast('The matching item no longer exists in Stowage Management. Switched to Create a separate item.')
     }
-    if (dup && dup.placements && dup.placements.length && !dup.placements.some(function (p) { return p.location_id === S.locId })) {
-      return toast('Split item has no stock at this location — create a separate item instead')
+    if (dup && !f.ex.name.trim()) return toast('Give the item a name')
+    if (dup && qty && dup.placements && dup.placements.length && !dup.placements.some(function (p) { return p.location_id === S.locId })) {
+      return toast('Split item has no stock at this location — add 0, or create a separate item')
     }
 
     S.log = []; S.saveFailed = false; S.step = 'saving'; render()
@@ -1951,38 +2064,53 @@
             throw e
           })
         }
-        // merge into existing. Read the item fresh first: its quantity and
-        // placements may have changed since the app loaded it, and adding to a
-        // stale count would silently overwrite those changes.
-        var l2 = step('Adding ' + qty + ' to ' + dup.name)
+        // Existing item. Read it fresh first: its quantity, placements or
+        // notes may have changed since the app loaded it, and writing from a
+        // stale copy would silently overwrite those changes. The quantity goes
+        // last, so that trying again after a failure can't add it twice.
+        var changes = exChanges(); var was = f.ex.was
         return api('GET', STOWAGE + '/items/' + dup.id).catch(function (e) {
           if (e.status === 404) throw stale('“' + dup.name + '” was deleted in Stowage Management after the app loaded it. Choose “Create a separate item” instead.', 'review')
           throw e
         }).then(function (cur) {
+          item = cur
           var i = S.items.findIndex(function (x) { return x.id === cur.id }); if (i >= 0) S.items[i] = cur
+          if ((changes.name !== undefined && cur.name !== was.name) || (changes.notes !== undefined && (cur.notes || '') !== was.notes)) {
+            throw stale('“' + cur.name + '” was edited in Stowage Management after the app loaded it. Its current details are shown; check them and save again.', 'review', cur.id)
+          }
           var pls = cur.placements || []
-          if (pls.length && !pls.some(function (p) { return p.location_id === S.locId })) {
+          if (qty && pls.length && !pls.some(function (p) { return p.location_id === S.locId })) {
             throw stale('“' + cur.name + '” is now split across locations with no stock here. Create a separate item, or add this location to it in Stowage Management first.', 'review')
           }
-          var p = pls.filter(function (p) { return p.location_id === S.locId })[0]
-          return p
-            ? api('PATCH', STOWAGE + '/items/' + cur.id + '/placements/' + p.id, { quantity: p.quantity + qty, note: 'Added from photo (Stowage Capture)' })
-            : api('PATCH', STOWAGE + '/items/' + cur.id, { actual_quantity: cur.actual_quantity + qty, note: 'Added from photo (Stowage Capture)' })
-        }).then(function (it) {
-          item = it; l2.ok = true
-          var have = {}; (it.categories || []).forEach(function (c) { have[c.id] = 1 })
+          if (!Object.keys(changes).length) return
+          var l = step('Updating its details')
+          return api('PATCH', STOWAGE + '/items/' + cur.id, changes).then(function (it) {
+            item = it; l.ok = true
+            // Saved: a retry after a later failure compares against this.
+            Object.assign(f.ex.was, { name: it.name, notes: it.notes || '', acquired: f.ex.acquired, price: String(f.ex.price) },
+              f.consumable ? { target: String(f.ex.target), expires: f.ex.expires } : {})
+          })
+        }).then(function () {
+          var have = {}; (item.categories || []).forEach(function (c) { have[c.id] = 1 })
           var add = catIds.filter(function (id) { return !have[id] })
           return add.reduce(function (pr, id) {
-            return pr.then(function () { return api('POST', STOWAGE + '/items/' + it.id + '/categories', { category_id: id }).then(function (x) { item = x }) })
+            return pr.then(function () { return api('POST', STOWAGE + '/items/' + item.id + '/categories', { category_id: id }).then(function (x) { item = x }) })
           }, Promise.resolve()).then(function () { if (add.length) step('Added ' + add.length + ' tag(s)').ok = true })
+        }).then(function () {
+          if (!qty) { step('Quantity unchanged (' + item.actual_quantity + ')').ok = true; return }
+          var l = step('Adding ' + qty + ' to ' + item.name)
+          var p = (item.placements || []).filter(function (p) { return p.location_id === S.locId })[0]
+          return (p
+            ? api('PATCH', STOWAGE + '/items/' + item.id + '/placements/' + p.id, { quantity: p.quantity + qty, note: 'Added from photo (Stowage Capture)' })
+            : api('PATCH', STOWAGE + '/items/' + item.id, { actual_quantity: item.actual_quantity + qty, note: 'Added from photo (Stowage Capture)' })
+          ).then(function (it) { item = it; l.ok = true })
         })
       })
       .then(function () {
-        if (!S.photos.length || (f.mode === 'merge' && item.thumbnail)) return
+        if (!S.photos.length || (f.mode === 'merge' && item.thumbnail && !f.ex.thumb)) return
         var l = step('Setting thumbnail')
         return squareThumb(S.photos[0].uri).then(function (t) {
-          thumb = t
-          return api('PATCH', STOWAGE + '/items/' + item.id + '/thumbnail', { thumbnail: t })
+          return api('PATCH', STOWAGE + '/items/' + item.id + '/thumbnail', { thumbnail: t }).then(function () { thumb = t; item.thumbnail = t })
         }).then(function () { l.ok = true }, function (e) { l.ok = false; l.text += ': ' + e.message; warnings++ })
       })
       .then(function () {
@@ -2019,9 +2147,10 @@
       var i = S.items.findIndex(function (x) { return x.id === item.id })
       if (i >= 0) S.items[i] = item; else S.items.push(item)
       S.saved = {
+        updated: f.mode === 'merge',
         name: item.name,
         thumb: thumb || item.thumbnail,
-        summary: (f.mode === 'merge' ? 'Now ' : '') + item.actual_quantity + ' at ' + (itemLocText(item) || locPath(S.locId)) +
+        summary: (f.mode === 'merge' && qty ? 'Now ' : '') + item.actual_quantity + ' at ' + (itemLocText(item) || locPath(S.locId)) +
           (warnings ? ' — ' + warnings + ' step(s) need attention' : '')
       }
       S.step = 'done'; render()
@@ -2030,7 +2159,8 @@
         // Nothing was saved. Reload, then send the user back to fix the choice.
         refreshInventory().then(function () {
           if (e.staleTo === 'location') S.locId = null
-          if (e.staleTo === 'review' && S.form) { S.form.mode = 'new'; S.form.dupId = null }
+          if (e.keepItem && itemById(e.keepItem)) useExisting(itemById(e.keepItem))
+          else if (e.staleTo === 'review' && S.form) { if (!formQty()) S.form.qty = 1; S.form.mode = 'new'; S.form.dupId = null }
           S.log = []; S.saveFailed = false; S.step = e.staleTo; render()
           toast(e.message)
         })
@@ -2042,8 +2172,9 @@
     })
   }
 
-  // An error meaning "the app's copy was out of date"; staleTo is the screen to return to.
-  function stale (msg, to) { var e = new Error(msg); e.staleTo = to; return e }
+  // An error meaning "the app's copy was out of date"; staleTo is the screen to
+  // return to, keepItem the existing item to show again with its current details.
+  function stale (msg, to, keepItem) { var e = new Error(msg); e.staleTo = to; e.keepItem = keepItem; return e }
 
   // Create a new equipment record, or apply only the ticked changes to the
   // matched one. The tracker makes a unique slug from the name when none is

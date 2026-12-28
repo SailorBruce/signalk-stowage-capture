@@ -93,9 +93,12 @@ label.f { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4
 .task input[type=number] { width: 70px; flex: 0 0 70px; padding: 8px; }
 .radio { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; }
 .radio input { width: 20px; height: 20px; flex: 0 0 20px; margin-top: 2px; accent-color: var(--accent); }
+.stepper input + button { border-radius: 0 10px 10px 0; }
+.stepper button.zero { width: auto; padding: 0 14px; font-size: 16px; margin-left: 12px; border-radius: 10px; }
 .dropdown { border: 1px solid var(--line); border-radius: 10px; margin-top: 6px; max-height: 200px; overflow: auto; }
 .dropdown div { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .dropdown div:last-child { border-bottom: 0; }
+.dropdown div div { padding: 0; border-bottom: 0; }
 .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: #14202b; color: #fff;
   padding: 10px 16px; border-radius: 10px; z-index: 10; max-width: 90vw; }
 .log li { margin: 4px 0; }
