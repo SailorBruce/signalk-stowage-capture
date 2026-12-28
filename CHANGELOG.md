@@ -1,20 +1,13 @@
 # Changelog
 
-## 0.5.0-beta.3 (2026-12-28)
-
-- The buttons at the bottom no longer float up over the page on an iPhone. They were pinned with `position: fixed`, which iOS 26 can misplace after scrolling or closing the keyboard. Now only the page between the header and the buttons scrolls, so they can't cover it.
-
-## 0.5.0-beta.2 (2026-12-28)
-
-- The existing-item section on the confirm screen is folded to one line, and opens by itself only when the app suspects a duplicate. Tap it to pick an item yourself.
-
-## 0.5.0-beta.1 (2026-12-28)
+## 0.5.0 (2026-12-28)
 
 - Add 0 to an existing item: its quantity and location stay as they are, and only its details change. For going through a container whose items are already counted but poorly described.
 - When adding to an existing item, its name, notes, restock target, expiry, acquired date and price can be edited on the confirm screen. Manufacturer, part number and serial number read from the photo are added to the notes if the record lacks them; Claude's name and description are offered as buttons. Its thumbnail can be replaced.
-- Pick the existing item yourself when Claude doesn't spot the match: the confirm screen lists what is recorded at the chosen location, and searches all items.
+- Pick the existing item yourself when Claude doesn't spot the match: tap **Already in the inventory?** on the confirm screen. It lists what is recorded at the chosen location, and searches all items. The section opens by itself only when the app suspects a duplicate.
 - Add item reads serial numbers, and puts them in the notes.
-- Adding to an existing item changes its quantity last, so trying again after a failed step can't add it twice. If someone edited its name or notes in the meantime, the app shows the current details instead of overwriting them.
+- Fixes the bottom buttons floating up over the page on an iPhone. Only the page between the header and the buttons scrolls now, so they can't cover it.
+- Fixes a retry after a failed save adding the quantity to an existing item twice: the quantity is now changed last. If someone edited the item's name or notes in the meantime, the app shows the current details instead of overwriting them.
 
 ## 0.4.2 (2026-12-23)
 
